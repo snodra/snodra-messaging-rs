@@ -1787,6 +1787,8 @@ impl HubConnection {
             tags: self.settings.tags.clone(),
             shared_query_types: types.shared_queries.clone(),
             subscription_query_types: types.subscription_query_types(),
+            contracts: vec![],
+            event_contracts: vec![],
         };
         ClientMessage {
             message: Some(client_message::Message::Register(register)),
