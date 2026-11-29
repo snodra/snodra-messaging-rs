@@ -72,6 +72,8 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      SNODRA_SERVER_IMAGE: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -95,8 +97,6 @@ jobs:
       - name: the server image the end-to-end tests need
         run: docker pull "$SNODRA_SERVER_IMAGE"
       - run: cargo test --workspace --all-features -- --test-threads=1
-        env:
-          SNODRA_SERVER_IMAGE: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
 
   scripts:
     runs-on: ubuntu-latest
