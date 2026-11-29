@@ -43,7 +43,7 @@ fn heartbeat() -> ClientMessage {
 
 #[tokio::test]
 async fn registers_with_declared_types() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     conn.set_types(vec!["t.Cmd".into()], vec!["t.Q".into()]);
     conn.start();
@@ -62,7 +62,7 @@ async fn registers_with_declared_types() {
 
 #[tokio::test]
 async fn registers_shared_query_types_apart() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     conn.set_registered_types(RegisteredTypes {
         commands: vec!["t.Cmd".into()],
@@ -72,6 +72,7 @@ async fn registers_shared_query_types_apart() {
         streaming_queries: vec!["t.A".into()],
         subscription_queries: vec![],
         shared_subscription_queries: vec![],
+        ..RegisteredTypes::default()
     });
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -112,7 +113,7 @@ impl snodra_messaging::Query for Lookup {
 /// `Register` of a shutdown declares none.
 #[tokio::test]
 async fn the_register_declares_the_subscription_types() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
     registry.subscription_query::<Watch, _, _>(|_, _| async { Ok(()) });
@@ -145,7 +146,7 @@ async fn the_register_declares_the_subscription_types() {
 #[tokio::test]
 async fn reconnects_after_server_restart() {
     support::init_tracing();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, mut rx) = connection(settings(hub.address(), 50, 1_000));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -172,7 +173,7 @@ async fn reconnects_after_server_restart() {
 
 #[tokio::test]
 async fn already_exists_is_reported_and_retried_at_max_backoff() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.reject_next_with_already_exists();
     let (conn, _rx) = connection(settings(hub.address(), 50, 300));
     let started = Instant::now();
@@ -207,7 +208,7 @@ async fn send_without_stream_is_hub_unavailable() {
 #[tokio::test]
 async fn invalid_argument_is_retried_at_max_backoff() {
     support::init_tracing();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.reject_next_with_invalid_argument();
     let (conn, _rx) = connection(settings(hub.address(), 50, 300));
     let started = Instant::now();
@@ -231,7 +232,7 @@ async fn invalid_argument_is_retried_at_max_backoff() {
 /// Like snodra-server, the fake hub closes a stream whose first `Register` offers no permits.
 #[tokio::test]
 async fn the_hub_refuses_a_register_without_permits() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let channel =
         tonic::transport::Endpoint::from_shared(hub.address().replace("static://", "http://"))
             .unwrap()
@@ -287,7 +288,7 @@ async fn max_concurrent_handlers_of_zero_is_refused() {
 /// a new one, which registers again.
 #[tokio::test]
 async fn a_registered_stream_whose_echoes_stop_reconnects() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_ack(Some(proto::RegisterAck {
         heartbeat_interval_ms: 100,
         ..default_ack()
@@ -334,7 +335,7 @@ async fn a_registered_stream_whose_echoes_stop_reconnects() {
 /// between three and four intervals after the ack, never at three.
 #[tokio::test]
 async fn a_hub_that_never_echoes_is_dropped_after_three_unanswered_heartbeats() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_ack(Some(proto::RegisterAck {
         heartbeat_interval_ms: 100,
         ..default_ack()
@@ -373,7 +374,7 @@ async fn a_hub_that_never_echoes_is_dropped_after_three_unanswered_heartbeats() 
 /// heartbeat it answers), on the tick after the third heartbeat sent since it.
 #[tokio::test]
 async fn a_late_echo_starts_the_silence_over() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_ack(Some(proto::RegisterAck {
         heartbeat_interval_ms: 100,
         ..default_ack()
@@ -408,7 +409,7 @@ async fn a_late_echo_starts_the_silence_over() {
 /// is waited for until the handshake timeout.
 #[tokio::test]
 async fn a_slow_ack_is_waited_for_until_the_handshake_timeout_not_dropped_as_silent() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     // The fake hub handles a stream's messages in order: the heartbeats sent before the ack are
     // only echoed after it.
     hub.set_ack_delay(Duration::from_millis(9_600));
@@ -466,7 +467,7 @@ async fn hung_handshake_is_abandoned_and_reported() {
 
 #[tokio::test]
 async fn register_declares_the_client_version() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -480,7 +481,7 @@ async fn register_declares_the_client_version() {
 
 #[tokio::test]
 async fn ack_completes_the_handshake_and_its_interval_is_the_heartbeat_period() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let ack = proto::RegisterAck {
         heartbeat_interval_ms: 100,
         ..default_ack()
@@ -505,7 +506,7 @@ async fn ack_completes_the_handshake_and_its_interval_is_the_heartbeat_period() 
 /// handshake timeout and opened again; once the hub acknowledges, the instance registers.
 #[tokio::test]
 async fn an_echo_without_an_ack_does_not_register_and_the_stream_is_abandoned() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_ack(None);
     let mut s = settings(hub.address(), 50, 100);
     s.handshake_timeout = Duration::from_millis(300);
@@ -536,7 +537,7 @@ async fn an_echo_without_an_ack_does_not_register_and_the_stream_is_abandoned() 
 
 #[tokio::test]
 async fn send_returns_the_stream_it_wrote_to() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -551,7 +552,7 @@ async fn send_returns_the_stream_it_wrote_to() {
 /// `Cancel` reach the owner as inbound messages.
 #[tokio::test]
 async fn send_on_writes_only_to_the_named_stream_and_flow_and_cancel_come_inbound() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, mut rx) = connection(settings(hub.address(), 50, 500));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -623,7 +624,7 @@ async fn next_request(
 
 #[tokio::test]
 async fn reply_goes_to_the_arrival_stream_and_never_to_a_newer_one() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, mut rx) = connection(settings(hub.address(), 50, 500));
     conn.set_types(vec!["t.Cmd".into()], vec![]);
     conn.start();
@@ -682,7 +683,7 @@ async fn reply_goes_to_the_arrival_stream_and_never_to_a_newer_one() {
 async fn backoff_restarts_from_the_floor_after_a_handshaken_stream() {
     // backoff_max 2 s: three drops of a handshaken stream must each reconnect within the floor's
     // jittered 120 ms (plus connect time), never at the doubled or capped value.
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, mut rx) = connection(settings(hub.address(), 100, 2_000));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -713,7 +714,7 @@ async fn backoff_restarts_from_the_floor_after_a_handshaken_stream() {
 
 #[tokio::test]
 async fn register_offers_permits_load_factor_and_tags() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let mut s = settings(hub.address(), 50, 500);
     s.load_factor = 250;
     s.tags = [("zone".to_string(), "eu-1".to_string())].into();
@@ -750,7 +751,7 @@ async fn requests_in(
 /// requests leave the hub 44, so the mark (16) is never reached here.
 #[tokio::test]
 async fn permits_are_granted_in_batches_of_16_or_after_50_ms() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let mut s = settings(hub.address(), 50, 500);
     s.max_concurrent_handlers = 64;
     let (conn, mut rx) = connection(s);
@@ -792,7 +793,7 @@ async fn permits_are_granted_in_batches_of_16_or_after_50_ms() {
 /// as the request is finished, not after the flush timer (one permit would mean ~20 requests/s).
 #[tokio::test]
 async fn a_single_permit_goes_back_at_once() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let mut s = settings(hub.address(), 50, 500);
     s.max_concurrent_handlers = 1;
     let (conn, mut rx) = connection(s);
@@ -821,7 +822,7 @@ async fn a_single_permit_goes_back_at_once() {
 #[tokio::test]
 async fn permits_go_only_to_the_arrival_stream() {
     support::init_tracing();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let (conn, mut rx) = connection(settings(hub.address(), 50, 500));
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -877,7 +878,7 @@ async fn wait_for_tcp_returns_once_the_port_accepts_and_gives_up_otherwise() {
 /// by any hub: replaced by a newer one only, never cleared by an acceptance.
 #[tokio::test]
 async fn the_application_reads_each_hubs_latest_rejection() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.reject_next_with_already_exists();
     let mut config = snodra_messaging::Config::new("svc-rejected", &hub.address());
     config.outbox_enabled = false;
@@ -946,7 +947,7 @@ async fn the_application_reads_each_hubs_latest_rejection() {
 /// `Heartbeat`, as the first one is; the hub echoes it like any other.
 #[tokio::test]
 async fn a_later_register_is_followed_by_a_heartbeat() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_ack(Some(proto::RegisterAck {
         heartbeat_interval_ms: 60_000, // no tick heartbeat during the test
         ..default_ack()

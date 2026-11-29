@@ -47,6 +47,8 @@ pub(crate) struct ErasedHandler {
     /// The instance ends after the handler returns.
     pub end: bool,
     pub invoke: EventInvoke,
+    /// The document of the event type the handler decodes to (or why it cannot be built).
+    pub document: Result<crate::schema::Document, String>,
 }
 
 impl ErasedHandler {
@@ -92,6 +94,28 @@ impl SagaType {
     /// The saga's wire name (`sagas.type`).
     pub fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// The handlers of this saga type with the event type each consumes, for the event contracts.
+    /// The failure notice [`SagaCommandFailed`] is left out: it is dispatched inside the instance
+    /// and never published.
+    pub(crate) fn event_consumers(&self) -> Vec<crate::hub::EventConsumer> {
+        let mut types: Vec<&&'static str> = self.handlers.keys().collect();
+        types.sort();
+        types
+            .into_iter()
+            .flat_map(|t| self.handlers[*t].iter().enumerate())
+            .map(|(i, h)| crate::hub::EventConsumer {
+                event_type: h.event_type.to_string(),
+                label: format!(
+                    "saga '{}' (handler {} for {})",
+                    self.name,
+                    i + 1,
+                    h.event_type
+                ),
+                document: h.document.clone(),
+            })
+            .collect()
     }
 
     /// Whether any handler of this type reacts to events of `type_name`.
@@ -170,6 +194,7 @@ impl<S: Serialize + DeserializeOwned + Default + Send + 'static> SagaDefinition<
             force_new,
             end: false,
             invoke: erase_event::<S, E>(handler),
+            document: crate::schema::event::<E>().map_err(|e| e.to_string()),
         });
         self.last = Some(Last::Event(self.handlers.len() - 1));
         self
@@ -347,6 +372,7 @@ impl<S: Serialize + DeserializeOwned + Default + Send + 'static> SagaDefinition<
             force_new: false,
             end: false,
             invoke: erase_event::<S, SagaCommandFailed>(handler),
+            document: crate::schema::event::<SagaCommandFailed>().map_err(|e| e.to_string()),
         });
         self.last = Some(Last::CommandFailed);
         self

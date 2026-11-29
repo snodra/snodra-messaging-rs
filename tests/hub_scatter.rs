@@ -207,7 +207,7 @@ async fn gathers(hub: &FakeHub) -> Vec<proto::Request> {
 
 #[tokio::test]
 async fn two_owners_with_three_instances_give_three_parts_then_the_end() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let nodes = vec![
         target(&a, "svc-a", "a1", Behaviour::Answer).await,
@@ -249,7 +249,7 @@ async fn two_owners_with_three_instances_give_three_parts_then_the_end() {
 
 #[tokio::test]
 async fn options_become_the_request_fields() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let t = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let c = caller(&a).await;
@@ -291,7 +291,7 @@ async fn options_become_the_request_fields() {
 
 #[tokio::test]
 async fn configured_timeout_and_priority_apply_when_the_options_name_none() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let t = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let c = caller_with(
@@ -315,7 +315,7 @@ async fn configured_timeout_and_priority_apply_when_the_options_name_none() {
 
 #[tokio::test]
 async fn a_failing_handler_is_an_error_part() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let ok = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let bad = target(&a, "svc-b", "b1", Behaviour::Fail).await;
@@ -349,7 +349,7 @@ async fn a_failing_handler_is_an_error_part() {
 
 #[tokio::test]
 async fn a_target_that_does_not_answer_in_time_is_counted_timed_out() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let ok = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let mute = target(&a, "svc-b", "b1", Behaviour::Silent).await;
@@ -376,7 +376,7 @@ async fn a_target_that_does_not_answer_in_time_is_counted_timed_out() {
 /// conforming hub never sends one for a gather; it is not taken for a result).
 #[tokio::test]
 async fn an_error_on_the_gathers_end_is_the_callers_error() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let mute = target(&a, "svc-b", "b1", Behaviour::Silent).await;
     let c = caller(&a).await;
@@ -423,7 +423,7 @@ async fn an_error_on_the_gathers_end_is_the_callers_error() {
 
 #[tokio::test]
 async fn max_results_ends_the_gather_early() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let nodes = vec![
         target(&a, "svc-a", "a1", Behaviour::Answer).await,
@@ -455,7 +455,7 @@ async fn max_results_ends_the_gather_early() {
 
 #[tokio::test]
 async fn the_stream_yields_parts_in_arrival_order_and_completes_on_the_end() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let nodes = vec![
         target(&a, "svc-a", "a1", Behaviour::After(300)).await,
@@ -484,7 +484,7 @@ async fn the_stream_yields_parts_in_arrival_order_and_completes_on_the_end() {
 
 #[tokio::test]
 async fn errors_before_any_target_map_to_the_unary_errors() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let c = caller(&a).await;
     // No target.
@@ -523,7 +523,7 @@ async fn errors_before_any_target_map_to_the_unary_errors() {
 
 #[tokio::test]
 async fn parts_and_ends_of_unknown_requests_are_ignored() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let t = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let c = caller(&a).await;
@@ -558,7 +558,7 @@ async fn parts_and_ends_of_unknown_requests_are_ignored() {
 
 #[tokio::test]
 async fn a_unary_query_ignores_parts_and_ends_carrying_its_id() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     // The hub answers a unary query with a part and an end first (never sent by snodra-server),
     // then the reply: only the reply completes it.
     let a = hub.address();
@@ -609,7 +609,7 @@ async fn a_unary_query_ignores_parts_and_ends_carrying_its_id() {
 
 #[tokio::test]
 async fn a_stream_lost_mid_gather_fails_it_with_hub_connection_lost() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let ok = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let mute = target(&a, "svc-b", "b1", Behaviour::Silent).await;
@@ -636,7 +636,7 @@ async fn a_stream_lost_mid_gather_fails_it_with_hub_connection_lost() {
 
 #[tokio::test]
 async fn the_retry_policy_repeats_the_whole_gather() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let c = caller_with(
         &a,
@@ -675,8 +675,8 @@ async fn the_retry_policy_repeats_the_whole_gather() {
 #[tokio::test]
 async fn a_pool_sends_each_gather_to_one_hub() {
     let (h1, h2) = (
-        FakeHub::start_with_id("hub-1").await,
-        FakeHub::start_with_id("hub-2").await,
+        FakeHub::start_with_id("hub-1").await.without_catalogue(),
+        FakeHub::start_with_id("hub-2").await.without_catalogue(),
     );
     let both = format!("{},{}", h1.address(), h2.address());
     let t = target(&both, "svc-a", "a1", Behaviour::Answer).await;
@@ -698,8 +698,8 @@ async fn a_pool_sends_each_gather_to_one_hub() {
 #[tokio::test]
 async fn a_pool_gather_whose_hub_breaks_fails_and_the_next_one_succeeds_on_the_other() {
     let (h1, h2) = (
-        FakeHub::start_with_id("hub-1").await,
-        FakeHub::start_with_id("hub-2").await,
+        FakeHub::start_with_id("hub-1").await.without_catalogue(),
+        FakeHub::start_with_id("hub-2").await.without_catalogue(),
     );
     let both = format!("{},{}", h1.address(), h2.address());
     let t = target(&both, "svc-a", "a1", Behaviour::After(500)).await;
@@ -737,7 +737,7 @@ async fn a_pool_gather_whose_hub_breaks_fails_and_the_next_one_succeeds_on_the_o
 /// entry would keep `in_flight` up and hold a draining connection open until its stream ends.
 #[tokio::test]
 async fn a_gather_dropped_while_its_write_is_blocked_leaves_nothing_pending() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let a = hub.address();
     let c = caller(&a).await;
     // The hub stops reading: a few 256 KiB gathers fill the HTTP/2 windows, 256 more fill the

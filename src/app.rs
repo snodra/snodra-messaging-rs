@@ -546,10 +546,15 @@ impl SnodraMessagingBuilder {
                 }
             }
         };
-        if options.disallows_replay() {
-            registry.event_disallowing_replay::<E, F, Fut>(handler);
+        let registered = if options.disallows_replay() {
+            registry.try_event_disallowing_replay::<E, F, Fut>(handler)
         } else {
-            registry.event::<E, F, Fut>(handler);
+            registry.try_event::<E, F, Fut>(handler)
+        };
+        if let Err(e) = registered {
+            // Two handlers of one event type in one processor that disagree on its version or
+            // schema: reported by `start()`, before any hub is dialled.
+            self.processor_errors.push(e);
         }
         self
     }
@@ -714,12 +719,14 @@ impl SnodraMessagingBuilder {
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.registry.idempotent_event::<E, F, Fut>(
+        if let Err(e) = self.registry.idempotent_event::<E, F, Fut>(
             &self.external_calls,
             key,
             external_idempotent,
             handler,
-        );
+        ) {
+            self.processor_errors.push(e);
+        }
         self
     }
 
@@ -829,6 +836,16 @@ impl SnodraMessagingBuilder {
     /// Prepares the message store's schema (unless `Config::store_init_schema` is false), registers
     /// with the hub (in the background), starts the outbox publisher and the event processors.
     /// Does not wait for the hub: see [`SnodraMessaging::await_hub`].
+    ///
+    /// Every `Register` that has types declares the contract of each command and query type this
+    /// instance handles and of each event type its processors and sagas consume (versions and JSON
+    /// Schemas, see [`crate::schema`]); the contracts are built here, before any hub is dialled, so
+    /// a type no schema can describe, a version below 1, a schema over the hub's limits, a
+    /// `response_schema` on a type that is not a request, or two handlers of one event type that
+    /// disagree on its version or schema return an
+    /// [`InvalidContract`](MessagingError::InvalidContract) naming the type and the handlers. A
+    /// hub answering `FAILED_PRECONDITION` (a contract live with another schema) refuses the
+    /// registration like `INVALID_ARGUMENT`: see [`hub_rejections`](SnodraMessaging::hub_rejections).
     pub async fn start(self) -> Result<SnodraMessaging, MessagingError> {
         let SnodraMessagingBuilder {
             config,
@@ -887,6 +904,17 @@ impl SnodraMessagingBuilder {
         } else {
             Vec::new()
         };
+        // The contracts this instance declares to every hub: built, and checked against the
+        // hub's limits, before anything connects, so a type no schema can describe or two handlers
+        // of one event type that disagree fail the start naming the type and the handlers.
+        let declared = crate::hub::contracts::declare(
+            &registry,
+            &named_registries,
+            saga_types
+                .iter()
+                .flat_map(SagaType::event_consumers)
+                .collect(),
+        )?;
         // The in-memory stores lose everything when the process ends: say so, named
         // by their reserved name, whatever the profile.
         if store
@@ -1047,7 +1075,11 @@ impl SnodraMessagingBuilder {
             reported.iter().map(|m| m.status()).collect()
         }));
 
-        hubs.set_registered_types(registry.registered_types());
+        hubs.set_registered_types(crate::hub::RegisteredTypes {
+            contracts: declared.contracts,
+            event_contracts: declared.event_contracts,
+            ..registry.type_lists()
+        });
         // The requests this instance sends to its own types are answered in-process by the
         // application's dispatcher from now on. Routing everything through the hub means nothing
         // while the hub is turned off.

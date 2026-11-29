@@ -43,7 +43,7 @@ fn ok_reply(req: &proto::Request) -> ServerMessage {
 }
 
 async fn answering(id: &str) -> FakeHub {
-    let hub = FakeHub::start_with_id(id).await;
+    let hub = FakeHub::start_with_id(id).await.without_catalogue();
     hub.set_responder(|req| Some(ok_reply(&req))).await;
     hub
 }
@@ -446,7 +446,7 @@ async fn a_request_not_written_when_its_hub_drops_is_sent_to_another_hub() {
 /// the other hub.
 #[tokio::test]
 async fn a_request_written_before_its_hub_drops_is_connection_lost() {
-    let a = FakeHub::start_with_id("hub-a").await; // swallows requests
+    let a = FakeHub::start_with_id("hub-a").await.without_catalogue(); // swallows requests
     let b = answering("hub-b").await;
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;
@@ -509,7 +509,7 @@ impl Command for Blob {
 /// Only the few the transport had taken (possibly on the wire) have an unknown outcome.
 #[tokio::test]
 async fn requests_still_buffered_when_a_stream_is_lost_go_to_another_hub() {
-    let a = FakeHub::start_with_id("hub-a").await;
+    let a = FakeHub::start_with_id("hub-a").await.without_catalogue();
     let b = answering("hub-b").await;
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;
@@ -583,7 +583,7 @@ async fn requests_still_buffered_when_a_stream_is_lost_go_to_another_hub() {
 /// sent or as lost, never by its guard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_move_starts_after_the_callers_timeout() {
-    let a = FakeHub::start_with_id("hub-a").await;
+    let a = FakeHub::start_with_id("hub-a").await.without_catalogue();
     let b = answering("hub-b").await;
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;
@@ -1193,7 +1193,7 @@ fn no_handler(req: &proto::Request) -> ServerMessage {
 
 /// A hub that has no owner for any type.
 async fn without_owner(id: &str) -> FakeHub {
-    let hub = FakeHub::start_with_id(id).await;
+    let hub = FakeHub::start_with_id(id).await.without_catalogue();
     hub.set_responder(|req| Some(no_handler(&req))).await;
     hub
 }
@@ -1381,7 +1381,7 @@ enum Call {
 /// lost fails as never sent instead of moving to the other hub. These calls are unkeyed (round
 /// robin): the ones the other hub got at once are counted first, and that count must not grow.
 async fn no_move_after_the_timeout(kind: Call) {
-    let a = FakeHub::start_with_id("hub-a").await;
+    let a = FakeHub::start_with_id("hub-a").await.without_catalogue();
     let b = answering("hub-b").await;
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;
@@ -1633,7 +1633,7 @@ async fn a_request_moved_after_no_handler_carries_its_full_timeout() {
 /// no new hop: the call fails as never sent (`HubUnavailable`), not with the `NO_HANDLER`.
 #[tokio::test]
 async fn a_no_handler_after_the_deadline_with_a_hub_untried_is_hub_unavailable() {
-    let a = FakeHub::start_with_id("hub-a").await; // swallows every request
+    let a = FakeHub::start_with_id("hub-a").await.without_catalogue(); // swallows every request
     let b = answering("hub-b").await;
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;

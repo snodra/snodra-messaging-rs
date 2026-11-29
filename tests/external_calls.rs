@@ -180,18 +180,20 @@ fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter
         },
     );
     let a = Arc::clone(adapter);
-    registry.idempotent_event::<Stamp, _, _>(
-        calls,
-        IdempotencyKey::From(|s: &Stamp, _| format!("stamp:{}", s.job_id)),
-        false,
-        move |_, _| {
-            let a = Arc::clone(&a);
-            async move {
-                a.stamps.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        },
-    );
+    registry
+        .idempotent_event::<Stamp, _, _>(
+            calls,
+            IdempotencyKey::From(|s: &Stamp, _| format!("stamp:{}", s.job_id)),
+            false,
+            move |_, _| {
+                let a = Arc::clone(&a);
+                async move {
+                    a.stamps.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        )
+        .unwrap();
     // An ordinary handler of the same event, after the adapter: when it fails, stage 1 rolls back.
     let a = Arc::clone(adapter);
     registry.event::<Stamp, _, _>(move |_, _| {

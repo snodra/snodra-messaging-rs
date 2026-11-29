@@ -5,6 +5,7 @@
 
 mod auth;
 mod connection;
+pub(crate) mod contracts;
 mod dispatcher;
 mod mtls;
 mod pool;
@@ -22,6 +23,7 @@ pub use connection::{
     CLIENT_VERSION, HEARTBEAT_INTERVAL_BEFORE_ACK, HubConnection, HubRejection, HubSettings,
     Inbound, PERMIT_BATCH, PERMIT_FLUSH_AFTER, RegisteredTypes, ReplyTo, StreamId,
 };
+pub use contracts::{Declared, EventConsumer, contracts_of};
 pub(crate) use dispatcher::{AbortOnDrop, invocation_error};
 pub use dispatcher::{AdmissionHook, Dispatcher};
 pub(crate) use mtls::{LoadError, check_valid_at, load as load_client_certificate};

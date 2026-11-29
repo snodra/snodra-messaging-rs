@@ -864,6 +864,13 @@ impl SagaStage for SagaRuntime {
         all
     }
 
+    fn event_consumers(&self) -> Vec<crate::hub::EventConsumer> {
+        self.types
+            .iter()
+            .flat_map(|t| t.event_consumers())
+            .collect()
+    }
+
     fn process<'a>(
         &'a self,
         type_name: &'a str,

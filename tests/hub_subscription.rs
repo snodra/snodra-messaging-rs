@@ -396,8 +396,9 @@ fn subscription_handlers_are_query_types_exclusive_or_shared() {
             instance: "x".into(),
         })
     });
+    let types = r.registered_types();
     assert_eq!(
-        r.registered_types(),
+        types,
         RegisteredTypes {
             commands: vec![],
             queries: vec!["t.Lookup".into()],
@@ -405,7 +406,22 @@ fn subscription_handlers_are_query_types_exclusive_or_shared() {
             streaming_queries: vec![],
             subscription_queries: vec!["t.Prices".into()],
             shared_subscription_queries: vec!["t.SharedPrices".into()],
+            // One contract per type; the subscription flag is that of `subscription_query_types`.
+            contracts: types.contracts.clone(),
+            event_contracts: vec![],
         }
+    );
+    assert_eq!(
+        types
+            .contracts
+            .iter()
+            .map(|c| (c.r#type.as_str(), c.shared, c.subscription))
+            .collect::<Vec<_>>(),
+        [
+            ("t.Lookup", false, false),
+            ("t.Prices", false, true),
+            ("t.SharedPrices", true, true)
+        ]
     );
     assert_eq!(r.query_types(), ["t.Lookup", "t.Prices", "t.SharedPrices"]);
     assert_eq!(r.exclusive_query_types(), ["t.Lookup"]);

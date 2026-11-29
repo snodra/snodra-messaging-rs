@@ -428,6 +428,11 @@ pub struct RegisteredTypes {
     pub subscription_queries: Vec<String>,
     /// Shared subscription queries (also in `shared_queries`).
     pub shared_subscription_queries: Vec<String>,
+    /// The contract of each command and query type above (`Register.contracts`): exactly one per
+    /// type, its flags those of the lists. Empty for a `Register` that carries none.
+    pub contracts: Vec<proto::MessageContract>,
+    /// The contract of each event type this instance consumes (`Register.event_contracts`).
+    pub event_contracts: Vec<proto::EventContract>,
 }
 
 impl RegisteredTypes {
@@ -438,6 +443,8 @@ impl RegisteredTypes {
         self.streaming_queries.sort();
         self.subscription_queries.sort();
         self.shared_subscription_queries.sort();
+        self.contracts.sort_by(|a, b| a.r#type.cmp(&b.r#type));
+        self.event_contracts.sort_by(|a, b| a.r#type.cmp(&b.r#type));
         self
     }
 
@@ -534,7 +541,8 @@ impl std::fmt::Debug for Inbound {
 }
 
 /// A hub's refusal of this instance's registration (a `Register` the hub closed the stream on
-/// with `ALREADY_EXISTS`, `INVALID_ARGUMENT`, `UNAUTHENTICATED` or `PERMISSION_DENIED`).
+/// with `ALREADY_EXISTS`, `INVALID_ARGUMENT`, `FAILED_PRECONDITION` (a contract that is live with
+/// a different schema), `UNAUTHENTICATED` or `PERMISSION_DENIED`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HubRejection {
     /// The hub's id when it registered this instance before, else the target dialled
@@ -553,6 +561,7 @@ fn code_name(code: Code) -> String {
     match code {
         Code::AlreadyExists => "ALREADY_EXISTS".into(),
         Code::InvalidArgument => "INVALID_ARGUMENT".into(),
+        Code::FailedPrecondition => "FAILED_PRECONDITION".into(),
         Code::Unauthenticated => "UNAUTHENTICATED".into(),
         Code::PermissionDenied => "PERMISSION_DENIED".into(),
         other => format!("{other:?}"),
@@ -1390,8 +1399,8 @@ impl HubConnection {
             .keep_alive_timeout(KEEPALIVE_TIMEOUT)
             .keep_alive_while_idle(true);
         if let Some(tls) = &tls {
-            endpoint = tls::configure(endpoint, tls, identity.as_ref())
-                .map_err(Status::failed_precondition)?;
+            endpoint =
+                tls::configure(endpoint, tls, identity.as_ref()).map_err(Status::unavailable)?;
         }
         let plain = tls.is_none();
         let hint = Hint {
@@ -1734,7 +1743,7 @@ impl HubConnection {
                 Err(e) => {
                     let last = self.token.lock().unwrap().clone();
                     if last.is_none() {
-                        return Err(Status::failed_precondition(format!(
+                        return Err(Status::unavailable(format!(
                             "hub token file '{}' cannot be read: {e}",
                             path.display()
                         )));
@@ -1787,8 +1796,8 @@ impl HubConnection {
             tags: self.settings.tags.clone(),
             shared_query_types: types.shared_queries.clone(),
             subscription_query_types: types.subscription_query_types(),
-            contracts: vec![],
-            event_contracts: vec![],
+            contracts: types.contracts,
+            event_contracts: types.event_contracts,
         };
         ClientMessage {
             message: Some(client_message::Message::Register(register)),
@@ -1802,10 +1811,11 @@ impl HubConnection {
     /// good pair while that has not expired (one `warn` per distinct problem); without one the
     /// attempt fails before a stream is opened: [`Code::PermissionDenied`] (another service) /
     /// [`Code::Unauthenticated`] (expired) (a registration rejection, logged at `error` once per
-    /// distinct message), else `FailedPrecondition`.
+    /// distinct message), else `Unavailable` (never `FailedPrecondition`: that is the hub's refusal of a
+    /// contract).
     fn load_identity(&self, tls: &HubTls) -> Result<ClientIdentity, Status> {
         let (Some(cert), Some(key)) = (&tls.client_cert_file, &tls.client_key_file) else {
-            return Err(Status::failed_precondition(
+            return Err(Status::unavailable(
                 "hub_tls needs both client_cert_file and client_key_file",
             ));
         };
@@ -1833,7 +1843,7 @@ impl HubConnection {
                 let Some(last) = last else {
                     return Err(match problem {
                         LoadError::Unusable(m) | LoadError::NotYetValid(m) => {
-                            Status::failed_precondition(m)
+                            Status::unavailable(m)
                         }
                         LoadError::WrongService(m) => Status::permission_denied(m),
                         LoadError::Expired(m) => Status::unauthenticated(m),
@@ -1980,12 +1990,14 @@ pub(crate) fn grpc_target(address: &str) -> String {
 }
 
 /// The status codes with which a hub closes a stream to refuse the registration: the hub's
-/// existing refusals and its access control.
+/// existing refusals (`FAILED_PRECONDITION`: a contract that is live with a different schema) and
+/// its access control.
 fn is_rejection(code: Code) -> bool {
     matches!(
         code,
         Code::AlreadyExists
             | Code::InvalidArgument
+            | Code::FailedPrecondition
             | Code::Unauthenticated
             | Code::PermissionDenied
     )

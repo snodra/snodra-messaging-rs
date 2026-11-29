@@ -107,6 +107,7 @@ pub fn token_without_roles(subject: &str) -> String {
     .unwrap()
 }
 
+pub mod catalogue;
 pub mod event_store;
 pub mod fake_hub;
 pub mod idp;

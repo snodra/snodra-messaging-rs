@@ -33,7 +33,9 @@ struct World {
 async fn world(required: bool) -> World {
     let (dir, server_ca, client_ca) = (TempDir::new(), Pki::new("hub CA"), Pki::new("client CA"));
     let (cert, key) = server_ca.server(&["snodra-server"]);
-    let hub = FakeHub::start_mtls(&cert, &key, &client_ca.ca_pem, required).await;
+    let hub = FakeHub::start_mtls(&cert, &key, &client_ca.ca_pem, required)
+        .await
+        .without_catalogue();
     World {
         dir,
         server_ca,
@@ -577,7 +579,9 @@ async fn client(settings: HubSettings) -> Client {
 /// A fake mTLS hub that answers requests and names itself `id`.
 async fn hub_named(w: &World, id: &str) -> FakeHub {
     let (cert, key) = w.server_ca.server(&["snodra-server"]);
-    let hub = FakeHub::start_mtls(&cert, &key, &w.client_ca.ca_pem, true).await;
+    let hub = FakeHub::start_mtls(&cert, &key, &w.client_ca.ca_pem, true)
+        .await
+        .without_catalogue();
     hub.set_ack(Some(proto::RegisterAck {
         hub_id: id.to_string(),
         ..default_ack()

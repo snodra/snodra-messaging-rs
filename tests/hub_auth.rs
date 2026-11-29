@@ -99,7 +99,7 @@ fn temp_file(content: &str) -> (PathBuf, PathBuf) {
 #[tokio::test]
 async fn the_token_is_sent_in_the_register_of_every_stream() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("svc", &["orders.*"], &[]))],
@@ -130,7 +130,10 @@ async fn the_token_is_sent_in_the_register_of_every_stream() {
 #[tokio::test]
 async fn every_hub_of_a_pool_gets_the_token() {
     let token = random_token();
-    let (a, b) = (FakeHub::start().await, FakeHub::start().await);
+    let (a, b) = (
+        FakeHub::start().await.without_catalogue(),
+        FakeHub::start().await.without_catalogue(),
+    );
     for hub in [&a, &b] {
         hub.set_auth(
             AuthMode::Enforce,
@@ -161,7 +164,7 @@ async fn every_hub_of_a_pool_gets_the_token() {
 
 #[tokio::test]
 async fn an_empty_token_is_no_token() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     let conn = connection(settings(hub.address(), Some("")), "svc");
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);
@@ -231,7 +234,7 @@ async fn the_token_file_is_reread_on_reconnect_and_a_fixed_token_registers() {
     support::init_tracing();
     let good = random_token();
     let wrong = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&good, Acl::new("svc", &["*"], &["*"]))],
@@ -280,7 +283,7 @@ async fn the_token_file_is_reread_on_reconnect_and_a_fixed_token_registers() {
 #[tokio::test]
 async fn the_token_file_wins_over_the_configured_token() {
     let good = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&good, Acl::new("svc", &["*"], &["*"]))],
@@ -304,7 +307,7 @@ async fn the_token_file_wins_over_the_configured_token() {
 #[tokio::test]
 async fn an_unreadable_token_file_keeps_the_last_token() {
     let good = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&good, Acl::new("svc", &["*"], &["*"]))],
@@ -352,7 +355,7 @@ async fn wait_for_registers(hub: &FakeHub, n: usize) {
 async fn an_empty_token_file_during_a_rotation_keeps_the_last_token() {
     let old = random_token();
     let new = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[
@@ -412,7 +415,7 @@ async fn an_empty_token_file_during_a_rotation_keeps_the_last_token() {
 #[tokio::test]
 async fn an_empty_token_file_at_the_first_connect_is_no_token() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("svc", &["*"], &["*"]))],
@@ -454,7 +457,7 @@ async fn rejected(
     text: &str,
 ) {
     let known = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&known, Acl::new("billing", &["billing.*"], &[]))],
@@ -546,7 +549,7 @@ async fn no_token_is_an_unauthenticated_rejection() {
 async fn a_token_for_another_service_is_a_permission_denied_rejection() {
     // The hub's table has the token below; the client registers as another service.
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("billing", &["billing.*"], &[]))],
@@ -574,7 +577,7 @@ async fn a_token_for_another_service_is_a_permission_denied_rejection() {
 #[tokio::test]
 async fn a_handled_type_outside_the_acl_is_a_permission_denied_rejection() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("billing", &["billing.*"], &[]))],
@@ -634,7 +637,7 @@ async fn a_prefix_wildcard_needs_something_after_the_dot() {
     // The real hub's `Pattern::Prefix` matches a type longer than `orders.`; `orders.` itself is not
     // an `orders.*` type.
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("orders", &["orders.*"], &[]))],
@@ -681,7 +684,7 @@ async fn another_services_instance_id_is_a_permission_denied_rejection() {
     // `enforce` and `permissive` alike (and changes nothing: the holder keeps its session).
     for mode in [AuthMode::Enforce, AuthMode::Permissive] {
         let (billing, orders) = (random_token(), random_token());
-        let hub = FakeHub::start().await;
+        let hub = FakeHub::start().await.without_catalogue();
         hub.set_auth(
             mode,
             &[
@@ -766,7 +769,7 @@ async fn another_services_instance_id_is_a_permission_denied_rejection() {
 #[tokio::test]
 async fn the_same_service_may_take_over_its_own_instance_id() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Enforce,
         &[(&token, Acl::new("billing", &["*"], &["*"]))],
@@ -787,7 +790,7 @@ async fn the_same_service_may_take_over_its_own_instance_id() {
 
 #[tokio::test]
 async fn a_pool_reports_a_rejected_hub_as_not_registered() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(AuthMode::Enforce, &[]);
     let (tx, _rx) = mpsc::channel::<Inbound>(16);
     let pool = HubPool::new(
@@ -813,7 +816,7 @@ async fn a_pool_reports_a_rejected_hub_as_not_registered() {
 
 #[tokio::test]
 async fn a_permissive_hub_allows_a_service_without_a_token() {
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(AuthMode::Permissive, &[]);
     let conn = connection(settings(hub.address(), None), "svc");
     conn.start();
@@ -871,7 +874,7 @@ fn retrying() -> Option<RetryPolicy> {
 #[tokio::test]
 async fn a_request_outside_the_acl_is_access_denied_in_every_mode_and_never_retried() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     // May send nothing under orders.*.
     hub.set_auth(
         AuthMode::Enforce,
@@ -930,7 +933,7 @@ async fn a_request_outside_the_acl_is_access_denied_in_every_mode_and_never_retr
 #[tokio::test]
 async fn a_permissive_hub_routes_a_request_outside_the_acl() {
     let token = random_token();
-    let hub = FakeHub::start().await;
+    let hub = FakeHub::start().await.without_catalogue();
     hub.set_auth(
         AuthMode::Permissive,
         &[(&token, Acl::new("caller", &[], &["billing.*"]))],

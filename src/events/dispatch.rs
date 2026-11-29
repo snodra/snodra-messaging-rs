@@ -60,6 +60,15 @@ pub trait SagaStage: Send + Sync {
         Vec::new()
     }
 
+    /// The handlers of those event types with the document of the event type each decodes to, for
+    /// the event contracts a `Register` declares; none by default. A stage that lists an event type
+    /// in [`event_types`](Self::event_types) and describes no handler of it fails the start (no
+    /// contract can be declared for it), except the library's own saga failure notice, which is
+    /// dispatched inside the instance and never published.
+    fn event_consumers(&self) -> Vec<crate::hub::EventConsumer> {
+        Vec::new()
+    }
+
     fn process<'a>(
         &'a self,
         type_name: &'a str,

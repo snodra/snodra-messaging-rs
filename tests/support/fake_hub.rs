@@ -9,6 +9,14 @@
 //! unless `set_replace_sessions(false)`. A stream that ends while it holds the session removes the
 //! instance. Registrations and stream ends are logged in order ([`FakeHub::events`]).
 //!
+//! The schema catalogue of a hub with it on (the default; `without_catalogue` switches it off for
+//! tests that script raw `Register`s): a `Register` is judged for its contracts and event
+//! contracts as in `support::catalogue` (one contract per handled type, flags that agree with the
+//! lists, schemas within the limits: `INVALID_ARGUMENT`; a contract live with another schema,
+//! declared by any instance, the same one's earlier `Register` included: `FAILED_PRECONDITION`), the
+//! live contracts are in [`FakeHub::contracts`] and [`FakeHub::event_contracts`], and a stream's
+//! contracts are stripped when it ends. A refused `Register` is in [`FakeHub::rejections`].
+//!
 //! Permit accounting like snodra-server (it never holds requests back, it only counts): a first
 //! `Register` with `initial_permits = 0` ends the stream with `INVALID_ARGUMENT` "Register.
 //! initial_permits must be at least 1"; otherwise the stream holds that many permits
@@ -332,6 +340,8 @@ pub struct State {
     rejections: StdMutex<Vec<Rejection>>,
     violations: StdMutex<Vec<String>>,
     pub registers: Mutex<Vec<proto::Register>>,
+    /// The schema catalogue: the contracts live on this hub (see `support::catalogue`).
+    catalogue: StdMutex<super::catalogue::Catalogue>,
     /// Replies with the number of the stream (1-based, in accept order) they arrived on.
     pub replies: Mutex<Vec<(usize, proto::Reply)>>,
     pub requests: Mutex<Vec<proto::Request>>,
@@ -1769,6 +1779,18 @@ impl Hub for Service {
                                     let _ = tx.send(Err(status)).await;
                                     break;
                                 }
+                                // A hub with its catalogue on judges the contracts, and keeps them live.
+                                let judged = state.catalogue.lock().unwrap().admit(stream_no, &r);
+                                if let Err(status) = judged {
+                                    state.rejections.lock().unwrap().push(Rejection {
+                                        code: status.code(),
+                                        message: status.message().to_string(),
+                                        token: credential_text(r.credentials.as_ref()),
+                                        at: std::time::Instant::now(),
+                                    });
+                                    let _ = tx.send(Err(status)).await;
+                                    break;
+                                }
                                 state.log(Event::Register { stream: stream_no, types: r.command_types.len() + r.query_types.len() + r.shared_query_types.len() });
                                 state.routes.lock().unwrap().insert(stream_no, Route {
                                     service: r.service_name.clone(),
@@ -1918,6 +1940,7 @@ impl Hub for Service {
                     sessions.remove(&id);
                 }
             }
+            state.catalogue.lock().unwrap().strip(stream_no);
             state.stream_closed(stream_no, &tx, dropped).await;
             state.log(Event::Closed { stream: stream_no });
             let mut clients = state.clients.lock().await;
@@ -2011,6 +2034,7 @@ impl FakeHub {
             rejections: StdMutex::new(vec![]),
             violations: StdMutex::new(vec![]),
             registers: Mutex::new(vec![]),
+            catalogue: StdMutex::new(super::catalogue::Catalogue::default()),
             replies: Mutex::new(vec![]),
             requests: Mutex::new(vec![]),
             heartbeats: AtomicUsize::new(0),
@@ -2094,6 +2118,25 @@ impl FakeHub {
     /// Address in the form services configure: `static://host:port`.
     pub fn address(&self) -> String {
         format!("static://{}", self.addr)
+    }
+
+    /// Switches the schema catalogue off, as a hub started with it off: the contracts and event
+    /// contracts of every `Register` are ignored (neither judged nor kept), so a `Register` with
+    /// types and no contracts is accepted. For tests that script raw `Register`s; by default the
+    /// hub judges them as a hub with the catalogue on does.
+    pub fn without_catalogue(self) -> FakeHub {
+        self.state.catalogue.lock().unwrap().switch_off();
+        self
+    }
+
+    /// Every live command and query contract, as declared, sorted by type, then versions.
+    pub fn contracts(&self) -> Vec<proto::MessageContract> {
+        self.state.catalogue.lock().unwrap().contracts()
+    }
+
+    /// Every live event contract, as declared, sorted by type, then payload version.
+    pub fn event_contracts(&self) -> Vec<proto::EventContract> {
+        self.state.catalogue.lock().unwrap().event_contracts()
     }
 
     pub async fn registers(&self) -> Vec<proto::Register> {

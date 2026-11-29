@@ -997,8 +997,9 @@ fn streaming_handlers_are_query_types_exclusive_or_shared() {
     r.shared_streaming_query::<SharedExport, _, _, _>(|_, _| async move {
         Ok(tokio_stream::empty::<Result<Row, MessagingError>>())
     });
+    let types = r.registered_types();
     assert_eq!(
-        r.registered_types(),
+        types,
         RegisteredTypes {
             commands: vec![],
             queries: vec!["t.Lookup".into()],
@@ -1006,7 +1007,23 @@ fn streaming_handlers_are_query_types_exclusive_or_shared() {
             streaming_queries: vec!["t.Export".into()],
             subscription_queries: vec![],
             shared_subscription_queries: vec![],
+            // One contract per type, the flags those of the lists.
+            contracts: types.contracts.clone(),
+            event_contracts: vec![],
         }
+    );
+    assert_eq!(
+        types
+            .contracts
+            .iter()
+            .map(|c| (c.r#type.as_str(), c.shared))
+            .collect::<Vec<_>>(),
+        [
+            ("t.Export", false),
+            ("t.Lookup", false),
+            ("t.SharedExport", true),
+            ("t.SharedLookup", true)
+        ]
     );
     assert_eq!(
         r.query_types(),

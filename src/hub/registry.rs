@@ -14,7 +14,11 @@ use crate::context::MessageContext;
 use crate::error::MessagingError;
 use crate::external::{ExternalCallsHandle, IdempotencyKey};
 use crate::identity::Guard;
+use crate::proto::{ContractKind, MessageContract};
+use crate::schema;
 use crate::types::{Command, Event, MessageType, Query, StreamingQuery, SubscriptionQuery};
+
+use super::contracts::{EventConsumer, RequestContract, RequestContracts};
 
 type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Why an erased request handler did not produce a payload: the dispatcher maps each case to its
@@ -85,6 +89,10 @@ pub struct HandlerRegistry {
     guards: HashMap<&'static str, Guard>,
     /// The labels (wire type names) of the idempotent handlers, sorted on read.
     idempotent: Vec<&'static str>,
+    /// The contract of each command and query handler, built when it was registered.
+    contracts: RequestContracts,
+    /// The event handlers, with the document of the event type each decodes to.
+    consumers: Vec<EventConsumer>,
 }
 
 impl HandlerRegistry {
@@ -101,6 +109,16 @@ impl HandlerRegistry {
         self.assert_unowned(C::TYPE, None);
         self.commands
             .insert(C::TYPE, erase_request::<C, C::Reply, F, Fut>(handler));
+        self.contracts.insert(
+            C::TYPE,
+            RequestContract::new::<C>(
+                "command",
+                ContractKind::Command,
+                false,
+                false,
+                schema::command_response::<C>(),
+            ),
+        );
     }
 
     /// An exclusive query: this service is its only owner (`Register.query_types`).
@@ -113,6 +131,16 @@ impl HandlerRegistry {
         self.assert_unowned(Q::TYPE, Some(false));
         self.queries
             .insert(Q::TYPE, erase_request::<Q, Q::Reply, F, Fut>(handler));
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "query",
+                ContractKind::Query,
+                false,
+                false,
+                schema::query_response::<Q>(),
+            ),
+        );
     }
 
     /// A shared query (`Register.shared_query_types`): several services may own it. A
@@ -136,6 +164,16 @@ impl HandlerRegistry {
         self.queries
             .insert(Q::TYPE, erase_request::<Q, Q::Reply, F, Fut>(handler));
         self.shared.insert(Q::TYPE);
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "shared query",
+                ContractKind::Query,
+                true,
+                false,
+                schema::query_response::<Q>(),
+            ),
+        );
     }
 
     /// An exclusive streaming query: the handler returns a stream of items the
@@ -160,6 +198,16 @@ impl HandlerRegistry {
         self.assert_unowned(Q::TYPE, Some(false));
         self.streams
             .insert(Q::TYPE, erase_stream::<Q, F, Fut, S>(handler));
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "streaming query",
+                ContractKind::Query,
+                false,
+                false,
+                schema::streaming_response::<Q>(),
+            ),
+        );
     }
 
     /// A shared streaming query (`Register.shared_query_types`): several services may own it;
@@ -179,6 +227,16 @@ impl HandlerRegistry {
         self.streams
             .insert(Q::TYPE, erase_stream::<Q, F, Fut, S>(handler));
         self.shared.insert(Q::TYPE);
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "shared streaming query",
+                ContractKind::Query,
+                true,
+                false,
+                schema::streaming_response::<Q>(),
+            ),
+        );
     }
 
     /// An exclusive subscription query: `handler` answers the initial result
@@ -203,6 +261,16 @@ impl HandlerRegistry {
         self.assert_unowned(Q::TYPE, Some(false));
         self.subscriptions
             .insert(Q::TYPE, erase_subscription::<Q, F, Fut>(handler));
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "subscription query",
+                ContractKind::Query,
+                false,
+                true,
+                schema::subscription_response::<Q>(),
+            ),
+        );
     }
 
     /// A shared subscription query (`Register.shared_query_types`): several services may own
@@ -221,16 +289,45 @@ impl HandlerRegistry {
         self.subscriptions
             .insert(Q::TYPE, erase_subscription::<Q, F, Fut>(handler));
         self.shared.insert(Q::TYPE);
+        self.contracts.insert(
+            Q::TYPE,
+            RequestContract::new::<Q>(
+                "shared subscription query",
+                ContractKind::Query,
+                true,
+                true,
+                schema::subscription_response::<Q>(),
+            ),
+        );
     }
 
-    /// Several handlers may react to the same event type.
+    /// Several handlers may react to the same event type, provided they agree on its version and
+    /// schema (the event contract of the type is one).
+    ///
+    /// # Panics
+    /// When this registry already has a handler of `E` whose version or schema differs from
+    /// `E`'s: see [`try_event`](Self::try_event).
     pub fn event<E, F, Fut>(&mut self, handler: F)
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.event_replayed::<E, F, Fut>(true, handler);
+        self.try_event::<E, F, Fut>(handler)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// [`event`](Self::event), refusing instead of panicking: an
+    /// [`InvalidContract`](MessagingError::InvalidContract) naming the event type and both
+    /// handlers, when a handler of `E` registered here (the same processor) declares another
+    /// version or schema. Nothing is registered then.
+    pub fn try_event<E, F, Fut>(&mut self, handler: F) -> Result<(), MessagingError>
+    where
+        E: Event,
+        F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
+    {
+        self.event_replayed::<E, F, Fut>(true, handler)
     }
 
     /// [`event`](Self::event) for a handler that does not run again when its processor replays a
@@ -242,15 +339,41 @@ impl HandlerRegistry {
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.event_replayed::<E, F, Fut>(false, handler);
+        self.try_event_disallowing_replay::<E, F, Fut>(handler)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
-    fn event_replayed<E, F, Fut>(&mut self, replayed: bool, handler: F)
+    /// [`event_disallowing_replay`](Self::event_disallowing_replay), refusing instead of
+    /// panicking (see [`try_event`](Self::try_event)).
+    pub fn try_event_disallowing_replay<E, F, Fut>(
+        &mut self,
+        handler: F,
+    ) -> Result<(), MessagingError>
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
+        self.event_replayed::<E, F, Fut>(false, handler)
+    }
+
+    fn event_replayed<E, F, Fut>(
+        &mut self,
+        replayed: bool,
+        handler: F,
+    ) -> Result<(), MessagingError>
+    where
+        E: Event,
+        F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
+    {
+        let consumer = EventConsumer::of::<E>(format!(
+            "handler #{} `{}`",
+            self.events.get(E::TYPE).map_or(0, Vec::len) + 1,
+            std::any::type_name::<F>()
+        ));
+        self.check_event_agrees(&consumer)?;
+        self.consumers.push(consumer);
         let handler = Arc::new(handler);
         let erased: EventHandler = Arc::new(move |payload: Vec<u8>, ctx: EventContext| {
             let handler = Arc::clone(&handler);
@@ -267,6 +390,40 @@ impl HandlerRegistry {
             .entry(E::TYPE)
             .or_default()
             .push((erased, replayed));
+        Ok(())
+    }
+
+    /// The error of a handler of the same event type whose version or schema is not the new
+    /// consumer's: the processor this registry stands for has one contract per event type.
+    fn check_event_agrees(&self, new: &EventConsumer) -> Result<(), MessagingError> {
+        let Some(first) = self
+            .consumers
+            .iter()
+            .find(|c| c.event_type == new.event_type)
+        else {
+            return Ok(());
+        };
+        let (Ok(a), Ok(b)) = (&first.document, &new.document) else {
+            // A document that cannot be built is reported with its handler when the contracts are.
+            return Ok(());
+        };
+        let same_version = a.version == b.version;
+        if same_version && super::contracts::same_schema(&a.schema, &b.schema) {
+            return Ok(());
+        }
+        Err(MessagingError::InvalidContract(format!(
+            "The event type '{}' is consumed by {} (version {}) and {} (version {}) with {}: every handler of one event type must declare the same version and schema",
+            new.event_type,
+            first.label,
+            a.version,
+            new.label,
+            b.version,
+            if same_version {
+                "different schemas"
+            } else {
+                "different versions"
+            },
+        )))
     }
 
     /// An idempotent command handler: an adapter to an external system. Each call is recorded in `external_calls`
@@ -314,20 +471,24 @@ impl HandlerRegistry {
     /// body runs inside stage 1's transaction (a slow external call there holds the
     /// transaction open, prefer a command handler for those); the call record is written apart, so
     /// a rolled-back stage 1 does not forget a call that happened and the redelivery replays it.
+    ///
+    /// # Errors
+    /// As [`try_event`](Self::try_event).
     pub fn idempotent_event<E, F, Fut>(
         &mut self,
         calls: &ExternalCallsHandle,
         key: IdempotencyKey<E>,
         external_idempotent: bool,
         handler: F,
-    ) where
+    ) -> Result<(), MessagingError>
+    where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
         let calls = calls.clone();
         let handler = Arc::new(handler);
-        self.event::<E, _, _>(move |event, ctx| {
+        self.try_event::<E, _, _>(move |event, ctx| {
             let calls = calls.clone();
             let handler = Arc::clone(&handler);
             async move {
@@ -338,8 +499,9 @@ impl HandlerRegistry {
                     .execute(label, &key, external_idempotent, handler(event, ctx))
                     .await
             }
-        });
+        })?;
         self.idempotent.push(E::TYPE);
+        Ok(())
     }
 
     /// A copy of the command and query handlers registered so far, with their guards (no event
@@ -361,6 +523,8 @@ impl HandlerRegistry {
             events: HashMap::new(),
             guards: self.guards.clone(),
             idempotent: Vec::new(),
+            contracts: self.contracts.clone(),
+            consumers: Vec::new(),
         }
     }
 
@@ -420,8 +584,25 @@ impl HandlerRegistry {
     }
 
     /// Everything the `Register` announces: the exclusive unary, the exclusive streaming, the
-    /// exclusive subscription and the shared query types apart (see [`super::RegisteredTypes`]).
+    /// exclusive subscription and the shared query types apart, and the contracts of those
+    /// types and of the event types this registry's own handlers consume (see
+    /// [`super::RegisteredTypes`]). For a hub scripted in a test: the contracts are left out
+    /// when one of them cannot be built, and the hub then refuses the `Register`; the builder's
+    /// `start()` reports the contract instead ([`contracts_of`](super::contracts_of) for the
+    /// checked version, which also covers named processors and sagas).
     pub fn registered_types(&self) -> super::RegisteredTypes {
+        let declared =
+            super::contracts::declare(self, &std::collections::BTreeMap::new(), Vec::new())
+                .unwrap_or_default();
+        super::RegisteredTypes {
+            contracts: declared.contracts,
+            event_contracts: declared.event_contracts,
+            ..self.type_lists()
+        }
+    }
+
+    /// The type lists of [`registered_types`](Self::registered_types), with no contracts.
+    pub(crate) fn type_lists(&self) -> super::RegisteredTypes {
         super::RegisteredTypes {
             commands: self.command_types(),
             queries: self.exclusive_query_types(),
@@ -437,6 +618,8 @@ impl HandlerRegistry {
                     .keys()
                     .filter(|t| self.shared.contains(*t)),
             ),
+            contracts: Vec::new(),
+            event_contracts: Vec::new(),
         }
     }
 
@@ -493,6 +676,25 @@ impl HandlerRegistry {
             }
             crate::proto::RequestKind::Unspecified => false,
         }
+    }
+
+    /// The contracts of the command and query handlers registered here, sorted by type.
+    ///
+    /// # Errors
+    /// [`MessagingError::InvalidContract`], naming the type, for the first handler whose contract
+    /// could not be built.
+    pub fn message_contracts(&self) -> Result<Vec<MessageContract>, MessagingError> {
+        let mut types: Vec<&&'static str> = self.contracts.keys().collect();
+        types.sort();
+        types
+            .into_iter()
+            .map(|t| self.contracts[*t].proto(t))
+            .collect()
+    }
+
+    /// The consumers of every event handler registered here, in registration order.
+    pub fn event_consumers(&self) -> Vec<EventConsumer> {
+        self.consumers.clone()
     }
 
     /// The types registered with a guard ([`requires`](Self::requires)), sorted.
