@@ -156,6 +156,16 @@ impl Catalogue {
     /// The contracts of `r` against its lists: exactly one contract per listed type, none for
     /// another type, and the kind, shared and subscription flags of each as its lists say.
     fn lists_agree(&self, r: &proto::Register, live: &Live) -> Result<(), Status> {
+        // A subscription type is a query type: in `query_types` or `shared_query_types`.
+        if let Some(t) = r
+            .subscription_query_types
+            .iter()
+            .find(|t| !r.query_types.contains(t) && !r.shared_query_types.contains(t))
+        {
+            return Err(Status::invalid_argument(format!(
+                "type {t} listed as a subscription type but not as a query type"
+            )));
+        }
         let listed = |t: &str| {
             r.command_types
                 .iter()

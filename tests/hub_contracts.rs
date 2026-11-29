@@ -1152,6 +1152,44 @@ fn a_missing_contract_is_invalid_argument_and_a_live_conflict_is_failed_precondi
     assert!(hub.contracts().is_empty());
 }
 
+#[test]
+fn a_subscription_type_that_is_not_a_listed_query_is_invalid_argument() {
+    use support::catalogue::Catalogue;
+    let mut register = raw_register(
+        vec![raw_contract(
+            "raw.S",
+            ContractKind::Query,
+            r#"{"type":"object"}"#,
+        )],
+        &[],
+    );
+    register.command_types.clear();
+    register.query_types = vec!["raw.S".into()];
+    register.subscription_query_types = vec!["raw.Other".into()];
+    let e = Catalogue::default().admit(1, &register).unwrap_err();
+    assert_eq!(e.code(), tonic::Code::InvalidArgument);
+    assert!(
+        e.message().contains("raw.Other")
+            && e.message()
+                .contains("listed as a subscription type but not as a query type"),
+        "{e}"
+    );
+    register.subscription_query_types = vec!["raw.S".into()];
+    assert!(
+        Catalogue::default().admit(1, &register).is_err(),
+        "the flag of the contract disagrees"
+    );
+}
+
+#[test]
+fn registered_types_falls_back_to_the_lists_when_a_contract_cannot_be_built() {
+    let mut registry = HandlerRegistry::new();
+    registry.command::<Loop, _, _>(|_, _| async { Ok(()) });
+    let types = registry.registered_types();
+    assert_eq!(types.commands, ["ct.Loop"]);
+    assert!(types.contracts.is_empty());
+}
+
 #[tokio::test]
 async fn a_hub_with_its_catalogue_off_ignores_contracts() {
     let hub = FakeHub::start().await.without_catalogue();

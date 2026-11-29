@@ -593,7 +593,10 @@ impl HandlerRegistry {
     pub fn registered_types(&self) -> super::RegisteredTypes {
         let declared =
             super::contracts::declare(self, &std::collections::BTreeMap::new(), Vec::new())
-                .unwrap_or_default();
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "the contracts of the registry cannot be built; its types are listed without them, and a hub with the catalogue on refuses them (`start()` reports this error)");
+                    Default::default()
+                });
         super::RegisteredTypes {
             contracts: declared.contracts,
             event_contracts: declared.event_contracts,
