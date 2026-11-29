@@ -190,10 +190,7 @@ fn peer(
 }
 
 fn billing_types() -> RegisteredTypes {
-    RegisteredTypes {
-        queries: vec!["billing.GetInvoice".into()],
-        ..RegisteredTypes::default()
-    }
+    support::raw_registration::raw_types(&[], &["billing.GetInvoice"])
 }
 
 #[tokio::test]
@@ -468,7 +465,10 @@ async fn rotation(rotated: Rotated) {
         btx,
     )
     .unwrap();
-    billing.set_types(vec![], vec!["billing.GetInvoice".into()]);
+    billing.set_registered_types(support::raw_registration::raw_types(
+        &[],
+        &["billing.GetInvoice"],
+    ));
     let billing_sender = Sender::with_pool(Arc::clone(&billing), SenderSettings::default());
     serve("billing", brx, billing_sender);
     billing.start();

@@ -65,6 +65,12 @@ A message type has a version (1 by default) and a JSON Schema, derived from its 
 describe (recursive, an enum with data, a duration) is refused with an error that names the type and the
 field.
 
+The library needs **Snodra Server 0.8 or later**: the hub's schema catalogue is on by default and refuses a
+`Register` without contracts, which this library declares for every handled command and query type and every
+consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
+the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
+(`SNODRA_SERVER_IMAGE`).
+
 Every request carries its version and the response version it expects (`snodra-schema-version` and
 `snodra-response-schema-version`), and every published event carries `snodra-schema-version`. A consumer
 skips and acknowledges a record of another version of an event type than the one it consumes (never retried,

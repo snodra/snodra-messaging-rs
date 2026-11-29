@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
-    CLIENT_VERSION, HubConnection, HubPool, HubSettings, Inbound, PERMIT_FLUSH_AFTER,
-    RegisteredTypes, SendOptions, Sender, SenderSettings,
+    CLIENT_VERSION, HubConnection, HubPool, HubSettings, Inbound, PERMIT_FLUSH_AFTER, SendOptions,
+    Sender, SenderSettings,
 };
 use snodra_messaging::proto::{self, ClientMessage, client_message, reply};
 use snodra_messaging::{Command, MessagingError, Query, RetryPolicy, message_type};
@@ -100,10 +100,7 @@ async fn peer(address: &str, service: &str, commands: &[&str]) -> Peer {
         tx,
     )
     .expect("valid hub settings");
-    conn.set_registered_types(RegisteredTypes {
-        commands: commands.iter().map(|c| c.to_string()).collect(),
-        ..RegisteredTypes::default()
-    });
+    conn.set_registered_types(support::raw_registration::raw_types(commands, &[]));
     let sender = Sender::new(Arc::clone(&conn), None, false);
     let forward = Arc::clone(&sender);
     tokio::spawn(async move {
@@ -403,8 +400,10 @@ async fn flow_peer(
     )
     .expect("valid hub settings");
     if handles {
-        let names = |types: &[&str]| types.iter().map(|t| t.to_string()).collect();
-        conn.set_types(names(FLOW_COMMANDS), names(FLOW_QUERIES));
+        conn.set_registered_types(support::raw_registration::raw_types(
+            FLOW_COMMANDS,
+            FLOW_QUERIES,
+        ));
     }
     let sender = Sender::with_settings(
         Arc::clone(&conn),

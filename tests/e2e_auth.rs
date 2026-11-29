@@ -206,10 +206,7 @@ fn peer(
 }
 
 fn billing_types() -> RegisteredTypes {
-    RegisteredTypes {
-        queries: vec!["billing.GetInvoice".into()],
-        ..RegisteredTypes::default()
-    }
+    support::raw_registration::raw_types(&[], &["billing.GetInvoice"])
 }
 
 #[tokio::test]
@@ -290,10 +287,7 @@ async fn a_token_used_for_the_wrong_service_or_type_is_rejected_with_permission_
         ("orders", RegisteredTypes::default(), "orders"),
         (
             "billing",
-            RegisteredTypes {
-                queries: vec!["orders.Secret".into()],
-                ..RegisteredTypes::default()
-            },
+            support::raw_registration::raw_types(&[], &["orders.Secret"]),
             "orders.Secret",
         ),
     ] {

@@ -115,6 +115,7 @@ pub mod logs;
 pub mod metrics;
 pub mod order_saga;
 pub mod pki;
+pub mod raw_registration;
 pub mod saga;
 
 /// Opt-in logging for debugging a test: `RUST_LOG=debug cargo test -- --nocapture`. The same

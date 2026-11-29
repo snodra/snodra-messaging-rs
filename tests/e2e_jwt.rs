@@ -192,10 +192,7 @@ fn jwt_peer(f: &Fixture, service: &str) -> Peer {
             token_provider: Some(provider(f, "billing")),
             ..HubSettings::default()
         },
-        RegisteredTypes {
-            queries: vec!["billing.GetInvoice".into()],
-            ..RegisteredTypes::default()
-        },
+        support::raw_registration::raw_types(&[], &["billing.GetInvoice"]),
     )
 }
 

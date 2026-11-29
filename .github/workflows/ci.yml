@@ -91,11 +91,12 @@ jobs:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # Hub 0.8.0 or later: its schema catalogue is on, and the library declares its contracts.
       - name: the server image the end-to-end tests need
-        run: |
-          docker pull "snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.6.0' }}"
-          docker tag "snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.6.0' }}" snodra-server:dev
+        run: docker pull "$SNODRA_SERVER_IMAGE"
       - run: cargo test --workspace --all-features -- --test-threads=1
+        env:
+          SNODRA_SERVER_IMAGE: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
 
   scripts:
     runs-on: ubuntu-latest
