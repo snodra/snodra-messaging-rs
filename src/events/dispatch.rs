@@ -77,7 +77,9 @@ pub trait SagaStage: Send + Sync {
 
     /// The version of the event type `type_name` the sagas consume (every consumer of a type
     /// declares the same one); `None` when no saga consumes it, or the stage does not say: any
-    /// version is then taken.
+    /// version is then taken. The default builds it from [`event_consumers`](Self::event_consumers)
+    /// on every call: a stage consulted per record ([`SagaRuntime`](crate::saga::SagaRuntime)) keeps
+    /// it in a map built once, and overrides this.
     fn event_version(&self, type_name: &str) -> Option<u32> {
         self.event_consumers()
             .iter()

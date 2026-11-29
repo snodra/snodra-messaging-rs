@@ -2196,7 +2196,7 @@ async fn errors_before_the_initial_part_map_to_the_unary_errors() {
         .err()
         .unwrap();
     assert!(
-        matches!(e, MessagingError::NoHandler(ref t) if t == "t.Prices"),
+        matches!(e, MessagingError::NoHandler { type_name: ref t, .. } if t == "t.Prices"),
         "{e:?}"
     );
     // The type is a command.

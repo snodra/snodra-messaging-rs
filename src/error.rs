@@ -2,10 +2,20 @@
 
 use crate::proto::ErrorCode;
 
+/// What a hub's `NO_HANDLER` message contains when the type is served at other versions.
+const LIVE_VERSIONS: &str = "; live: ";
+
 #[derive(Debug, thiserror::Error)]
 pub enum MessagingError {
-    #[error("No handler registered for '{0}'")]
-    NoHandler(String),
+    /// Nobody handles the type. `detail` is the hub's own message when it says more than the type
+    /// is unserved: with the schema catalogue on, a contract nobody serves at these versions names
+    /// the versions that are live (`no handler for orders.Place (payload 1, response 1); live:
+    /// (payload 2, response 2)`), which is what tells a caller its versions are the problem.
+    #[error("No handler registered for '{type_name}'{}", detail.as_deref().map(|d| format!(": {d}")).unwrap_or_default())]
+    NoHandler {
+        type_name: String,
+        detail: Option<String>,
+    },
     #[error("Timed out waiting for reply to '{0}'")]
     Timeout(String),
     #[error("Handler for '{0}' disconnected")]
@@ -74,6 +84,23 @@ pub enum MessagingError {
 }
 
 impl MessagingError {
+    /// Nobody handles `type_name`.
+    pub fn no_handler(type_name: impl Into<String>) -> Self {
+        Self::NoHandler {
+            type_name: type_name.into(),
+            detail: None,
+        }
+    }
+
+    /// The `NO_HANDLER` of a hub: its message is kept when it names the live versions of the
+    /// contract (it contains `"; live: "`), else the error is the plain one.
+    fn no_handler_with(type_name: &str, message: &str) -> Self {
+        Self::NoHandler {
+            type_name: type_name.to_string(),
+            detail: message.contains(LIVE_VERSIONS).then(|| message.to_string()),
+        }
+    }
+
     /// Maps a hub `Error` to the exception a caller gets, as the reference library does.
     pub fn from_hub(type_name: &str, code: i32, message: &str, details: &[u8]) -> Self {
         Self::from_wire(type_name, code, message, details, false)
@@ -99,7 +126,7 @@ impl MessagingError {
         subscription: bool,
     ) -> Self {
         match ErrorCode::try_from(code).unwrap_or(ErrorCode::Unspecified) {
-            ErrorCode::NoHandler => Self::NoHandler(type_name.to_string()),
+            ErrorCode::NoHandler => Self::no_handler_with(type_name, message),
             ErrorCode::Timeout => Self::Timeout(type_name.to_string()),
             ErrorCode::HandlerDisconnected => Self::HandlerDisconnected(type_name.to_string()),
             ErrorCode::Unauthenticated => Self::Unauthenticated(message.to_string()),
@@ -137,7 +164,7 @@ impl MessagingError {
     /// The variant's name (`"Storage"`, `"RemoteHandler"`, ...): a dead letter's `error.type`.
     pub fn variant_name(&self) -> &'static str {
         match self {
-            Self::NoHandler(_) => "NoHandler",
+            Self::NoHandler { .. } => "NoHandler",
             Self::Timeout(_) => "Timeout",
             Self::HandlerDisconnected(_) => "HandlerDisconnected",
             Self::HandlerBusy { .. } => "HandlerBusy",
@@ -161,7 +188,7 @@ impl MessagingError {
     /// The code a handler's error becomes inside a `Reply`.
     pub fn to_reply_code(&self) -> ErrorCode {
         match self {
-            Self::NoHandler(_) => ErrorCode::NoHandler,
+            Self::NoHandler { .. } => ErrorCode::NoHandler,
             Self::Unauthenticated(_) => ErrorCode::Unauthenticated,
             Self::AccessDenied(_) => ErrorCode::PermissionDenied,
             Self::InvalidMessage(_) => ErrorCode::InvalidRequest,
@@ -184,6 +211,50 @@ impl From<crate::event_store::EventStoreError> for MessagingError {
 
 #[cfg(test)]
 mod tests {
+    const LIVE: &str =
+        "no handler for orders.Place (payload 1, response 1); live: (payload 2, response 2)";
+
+    #[test]
+    fn a_no_handler_that_names_the_live_versions_keeps_the_hubs_message() {
+        let e = MessagingError::from_hub("orders.Place", ErrorCode::NoHandler as i32, LIVE, &[]);
+        assert!(
+            matches!(&e, MessagingError::NoHandler { type_name, detail: Some(d) }
+            if type_name == "orders.Place" && d == LIVE),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            format!("No handler registered for 'orders.Place': {LIVE}")
+        );
+        assert_eq!(e.variant_name(), "NoHandler");
+        assert_eq!(e.to_reply_code(), ErrorCode::NoHandler);
+        // The subscription mapping keeps it too.
+        let e = MessagingError::from_hub_subscription(
+            "orders.Place",
+            ErrorCode::NoHandler as i32,
+            LIVE,
+            &[],
+        );
+        assert!(e.to_string().ends_with("(payload 2, response 2)"), "{e}");
+    }
+
+    #[test]
+    fn a_plain_no_handler_is_what_it_was() {
+        for message in ["no handler", "", "no handler for orders.Place"] {
+            let e =
+                MessagingError::from_hub("orders.Place", ErrorCode::NoHandler as i32, message, &[]);
+            assert!(
+                matches!(&e, MessagingError::NoHandler { detail: None, .. }),
+                "{e:?}"
+            );
+            assert_eq!(e.to_string(), "No handler registered for 'orders.Place'");
+        }
+        assert_eq!(
+            MessagingError::no_handler("t.X").to_string(),
+            "No handler registered for 't.X'"
+        );
+    }
+
     #[test]
     fn the_variant_name_is_the_dead_letter_error_type() {
         assert_eq!(

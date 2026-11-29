@@ -53,7 +53,9 @@ pub fn classify_failure(error: &MessagingError) -> RawOutcome {
         | MessagingError::HandlerBusy { .. }
         | MessagingError::Transport(_)
         | MessagingError::Storage(_) => RawOutcome::Transient(message),
-        MessagingError::NoHandler(_) => RawOutcome::Permanent(FailureReason::NoHandler, message),
+        MessagingError::NoHandler { .. } => {
+            RawOutcome::Permanent(FailureReason::NoHandler, message)
+        }
         MessagingError::Unauthenticated(_) | MessagingError::AccessDenied(_) => {
             RawOutcome::Permanent(FailureReason::Denied, message)
         }
@@ -128,7 +130,7 @@ impl LocalRawCommandSender {
             return classify_failure(&e);
         }
         let Some(handler) = self.registry.command_handler(type_name).cloned() else {
-            return classify_failure(&MessagingError::NoHandler(type_name.to_string()));
+            return classify_failure(&MessagingError::no_handler(type_name));
         };
         let current = MessageContext::current();
         let correlation_id = current

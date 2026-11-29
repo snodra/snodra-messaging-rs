@@ -100,7 +100,7 @@ impl RetryPolicy {
 pub fn is_retryable(kind: RequestKind, error: &MessagingError) -> bool {
     match error {
         MessagingError::HubUnavailable(_)
-        | MessagingError::NoHandler(_)
+        | MessagingError::NoHandler { .. }
         | MessagingError::HandlerBusy { .. } => true,
         MessagingError::HandlerDisconnected(_)
         | MessagingError::Timeout(_)
@@ -162,7 +162,7 @@ mod tests {
         // (error, retried for commands, retried for queries)
         vec![
             (MessagingError::HubUnavailable("x".into()), true, true),
-            (MessagingError::NoHandler("t".into()), true, true),
+            (MessagingError::no_handler("t"), true, true),
             (
                 MessagingError::HandlerBusy {
                     type_name: "t".into(),

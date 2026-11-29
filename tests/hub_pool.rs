@@ -1240,6 +1240,47 @@ async fn no_handler_from_one_hub_fails_over_to_the_other_live_hubs() {
     c.shutdown().await;
 }
 
+/// Every hub declines and the last one says which versions are live: the caller gets that message,
+/// not a bare "no handler".
+#[tokio::test]
+async fn the_last_hubs_no_handler_message_names_the_live_versions() {
+    let mute = |id: &'static str, message: &'static str| async move {
+        let hub = FakeHub::start_with_id(id).await.without_catalogue();
+        hub.set_responder(move |req| {
+            Some(ServerMessage {
+                message: Some(server_message::Message::Error(proto::Error {
+                    request_id: req.id.clone(),
+                    code: proto::ErrorCode::NoHandler as i32,
+                    message: message.to_string(),
+                    details: vec![],
+                })),
+            })
+        })
+        .await;
+        hub
+    };
+    const LIVE: &str =
+        "no handler for t.Ping (payload 1, response 1); live: (payload 2, response 2)";
+    // Both hubs know the live versions.
+    let (a, b) = (mute("hub-a", LIVE).await, mute("hub-b", LIVE).await);
+    let c = client(settings(addresses(&[&a, &b]))).await;
+    all_registered(&c, &["hub-a", "hub-b"]).await;
+    let error = c
+        .sender
+        .send_command(&Ping {}, SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, MessagingError::NoHandler { detail: Some(d), .. } if d == LIVE),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("live: (payload 2, response 2)"),
+        "{error}"
+    );
+    c.shutdown().await;
+}
+
 /// With no owner on any hub the answer is the last `NO_HANDLER`, at once: each hub is tried once.
 #[tokio::test]
 async fn with_no_owner_anywhere_every_hub_is_tried_once_and_no_handler_comes_back_promptly() {
@@ -1253,7 +1294,10 @@ async fn with_no_owner_anywhere_every_hub_is_tried_once_and_no_handler_comes_bac
             .send_command(&Ping {}, SendOptions::default())
             .await
             .expect_err("nobody handles it");
-        assert!(matches!(error, MessagingError::NoHandler(_)), "{error:?}");
+        assert!(
+            matches!(error, MessagingError::NoHandler { .. }),
+            "{error:?}"
+        );
         assert!(
             started.elapsed() < Duration::from_millis(500),
             "{:?}",
@@ -1690,7 +1734,7 @@ async fn no_handler_and_a_hub_that_does_not_take_the_write_is_no_handler_at_once
         )
         .await
         .unwrap_err();
-    assert!(matches!(e, MessagingError::NoHandler(_)), "{e:?}");
+    assert!(matches!(e, MessagingError::NoHandler { .. }), "{e:?}");
     assert!(
         started.elapsed() < Duration::from_millis(1_000),
         "{:?}",

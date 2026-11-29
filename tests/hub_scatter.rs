@@ -494,7 +494,7 @@ async fn errors_before_any_target_map_to_the_unary_errors() {
         .await
         .unwrap_err();
     assert!(
-        matches!(e, MessagingError::NoHandler(ref t) if t == "t.Find"),
+        matches!(e, MessagingError::NoHandler { type_name: ref t, .. } if t == "t.Find"),
         "{e:?}"
     );
     // The type is a command.

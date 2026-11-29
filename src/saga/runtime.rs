@@ -107,6 +107,9 @@ pub struct SagaRuntime {
     types: Vec<SagaType>,
     by_name: HashMap<&'static str, usize>,
     by_event: HashMap<&'static str, Vec<usize>>,
+    /// The version of each event type the sagas consume (every consumer of a type declares the
+    /// same one), built once: a record is checked against it without building anything.
+    event_versions: HashMap<String, u32>,
     ports: SagaPorts,
     clock: Clock,
     retry: SagaRetry,
@@ -135,10 +138,19 @@ impl SagaRuntime {
                 by_event.entry(event).or_default().push(i);
             }
         }
+        let mut event_versions: HashMap<String, u32> = HashMap::new();
+        for consumer in types.iter().flat_map(SagaType::event_consumers) {
+            if let Ok(document) = &consumer.document {
+                event_versions
+                    .entry(consumer.event_type)
+                    .or_insert(document.version);
+            }
+        }
         SagaRuntime {
             types,
             by_name,
             by_event,
+            event_versions,
             ports,
             clock,
             retry,
@@ -870,6 +882,10 @@ impl SagaStage for SagaRuntime {
             .iter()
             .flat_map(|t| t.event_consumers())
             .collect()
+    }
+
+    fn event_version(&self, type_name: &str) -> Option<u32> {
+        self.event_versions.get(type_name).copied()
     }
 
     fn process<'a>(

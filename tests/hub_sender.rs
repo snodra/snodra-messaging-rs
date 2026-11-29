@@ -241,8 +241,35 @@ async fn hub_error_no_handler_maps_to_no_handler() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, MessagingError::NoHandler(ref t) if t == "t.Ping"),
+        matches!(err, MessagingError::NoHandler { type_name: ref t, .. } if t == "t.Ping"),
         "{err:?}"
+    );
+    conn.shutdown().await;
+    hub.stop();
+}
+
+/// A catalogue-on hub that serves the type at other versions says so in its `NO_HANDLER`: the error
+/// the caller gets keeps that message, so it is clear the versions are the problem.
+#[tokio::test]
+async fn a_no_handler_that_names_the_live_versions_reaches_the_caller_whole() {
+    const LIVE: &str =
+        "no handler for t.Ping (payload 1, response 1); live: (payload 2, response 2)";
+    let hub = FakeHub::start().await;
+    hub.set_responder(|req| Some(hub_error(&req, ErrorCode::NoHandler, LIVE)))
+        .await;
+    let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
+    let err = sender
+        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, MessagingError::NoHandler { type_name, detail: Some(d) }
+            if type_name == "t.Ping" && d == LIVE),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        format!("No handler registered for 't.Ping': {LIVE}")
     );
     conn.shutdown().await;
     hub.stop();
@@ -803,7 +830,10 @@ async fn retry_can_be_switched_per_call() {
             },
         )
         .await;
-    assert!(matches!(off, Err(MessagingError::NoHandler(_))), "{off:?}");
+    assert!(
+        matches!(off, Err(MessagingError::NoHandler { .. })),
+        "{off:?}"
+    );
     conn.shutdown().await;
     conn2.shutdown().await;
     hub.stop();
@@ -839,7 +869,7 @@ async fn all_attempts_stay_within_the_callers_budget() {
         .unwrap_err();
     let elapsed = started.elapsed();
     assert!(
-        matches!(err, MessagingError::NoHandler(_)),
+        matches!(err, MessagingError::NoHandler { .. }),
         "the last error is returned: {err:?}"
     );
     assert!(
@@ -942,7 +972,7 @@ async fn a_retry_starts_only_with_room_left_in_the_budget() {
         .await
         .unwrap_err();
     let elapsed = started.elapsed();
-    assert!(matches!(err, MessagingError::NoHandler(_)), "{err:?}");
+    assert!(matches!(err, MessagingError::NoHandler { .. }), "{err:?}");
     assert!(
         elapsed < Duration::from_secs(1),
         "overran the budget: {elapsed:?}"
@@ -977,7 +1007,7 @@ async fn a_sub_millisecond_budget_is_sent_as_one_millisecond_never_as_unset() {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err, MessagingError::NoHandler(_)), "{err:?}");
+        assert!(matches!(err, MessagingError::NoHandler { .. }), "{err:?}");
         let sent = hub.requests().await;
         assert_eq!(sent.len(), n + 1, "no room for a retry");
         assert_eq!(sent[n].timeout_ms, 1, "case {n}: {:?}", sent[n]);

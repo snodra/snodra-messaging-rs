@@ -190,7 +190,7 @@ async fn no_handler_is_reported() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, MessagingError::NoHandler(ref t) if t == "t.Nobody"),
+        matches!(err, MessagingError::NoHandler { type_name: ref t, .. } if t == "t.Nobody"),
         "{err:?}"
     );
     a.shutdown().await;

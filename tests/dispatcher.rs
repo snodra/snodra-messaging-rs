@@ -111,9 +111,9 @@ fn registry() -> HandlerRegistry {
     });
     r.command::<Secret, _, _>(|_, _| async move { Ok(()) });
     r.requires::<Secret>(Guard::role("snodra-admin"));
-    r.command::<Nested, _, _>(|_, _| async move {
-        Err(MessagingError::NoHandler("t.Downstream".into()))
-    });
+    r.command::<Nested, _, _>(
+        |_, _| async move { Err(MessagingError::no_handler("t.Downstream")) },
+    );
     r.query::<Maybe, _, _>(|_, _| async move { Ok(None) });
     r.command::<Introspect, _, _>(|_, ctx: MessageContext| async move {
         let current = MessageContext::current().expect("task-local set");

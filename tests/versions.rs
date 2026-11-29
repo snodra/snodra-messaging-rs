@@ -1210,3 +1210,134 @@ async fn a_dead_letter_whose_version_header_is_malformed_is_not_retriable() {
     assert!(handled.lock().unwrap().is_empty());
     app.shutdown().await;
 }
+
+// ---- the saga stage's version, built once; a letter that is gone ---------------------------------------
+
+#[tokio::test]
+async fn the_saga_runtime_answers_the_version_of_an_event_type_from_a_map_built_once() {
+    use snodra_messaging::events::SagaStage;
+    let store = support::saga::Store::start().await;
+    let runtime = snodra_messaging::saga::SagaRuntime::new(
+        vec![
+            snodra_messaging::saga::SagaDefinition::<Counter>::new("v.Counter")
+                .start_on::<SagaIn>("n", |e| Some(e.n.to_string()), |_, _, _| Ok(()))
+                .build()
+                .unwrap(),
+        ],
+        store.ports(),
+        snodra_messaging::saga::Clock::system(),
+        snodra_messaging::saga::SagaRetry::new(snodra_messaging::RetryPolicy::default()),
+        Arc::new(snodra_messaging::saga::NoopSagaMetrics),
+    );
+    assert_eq!(runtime.event_version("v.SagaIn"), Some(3));
+    assert_eq!(runtime.event_version("v.Other"), None);
+}
+
+/// A dead-letter store whose `delete` finds nothing: another instance deleted the letter in between.
+struct DeleteLosesTheRace(Arc<dyn snodra_messaging::store::DeadLetterStore>);
+
+mod racing {
+    use super::DeleteLosesTheRace;
+    use futures::future::BoxFuture;
+    use snodra_messaging::store::{
+        DeadLetter, DeadLetterError, DeadLetterStore, DeadLetterSummary, Parked, StoreError, Tx,
+    };
+    use std::collections::HashSet;
+
+    impl DeadLetterStore for DeleteLosesTheRace {
+        fn park<'a>(&'a self, l: &'a DeadLetter) -> BoxFuture<'a, Result<Parked, StoreError>> {
+            self.0.park(l)
+        }
+        fn head<'a>(
+            &'a self,
+            p: &'a str,
+            k: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+            self.0.head(p, k)
+        }
+        fn earlier<'a>(
+            &'a self,
+            p: &'a str,
+            k: &'a str,
+            pos: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+            self.0.earlier(p, k, pos)
+        }
+        fn parked_keys<'a>(
+            &'a self,
+            p: &'a str,
+            s: &'a str,
+            seg: &'a [String],
+        ) -> BoxFuture<'a, Result<HashSet<String>, StoreError>> {
+            self.0.parked_keys(p, s, seg)
+        }
+        fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<DeadLetter>, StoreError>> {
+            self.0.get(id)
+        }
+        fn list<'a>(
+            &'a self,
+            p: Option<&'a str>,
+            l: Option<usize>,
+        ) -> BoxFuture<'a, Result<Vec<DeadLetter>, StoreError>> {
+            self.0.list(p, l)
+        }
+        fn summaries<'a>(
+            &'a self,
+            p: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<DeadLetterSummary>, StoreError>> {
+            self.0.summaries(p)
+        }
+        fn count<'a>(&'a self, p: Option<&'a str>) -> BoxFuture<'a, Result<u64, StoreError>> {
+            self.0.count(p)
+        }
+        fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, StoreError>> {
+            Box::pin(async move {
+                self.0.delete(id).await?; // the other instance's delete wins ...
+                Ok(false) // ... so ours finds no letter
+            })
+        }
+        fn delete_in<'a>(
+            &'a self,
+            tx: &'a mut Tx,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<bool, StoreError>> {
+            self.0.delete_in(tx, id)
+        }
+        fn record_failure<'a>(
+            &'a self,
+            id: &'a str,
+            e: &'a DeadLetterError,
+            now_ms: i64,
+        ) -> BoxFuture<'a, Result<bool, StoreError>> {
+            self.0.record_failure(id, e, now_ms)
+        }
+    }
+}
+
+/// A letter another instance deleted while this one retried it is not "skipped": it was not found.
+#[tokio::test]
+async fn a_skipped_retry_whose_delete_finds_no_letter_answers_not_found() {
+    use snodra_messaging::config::DeadLetterMode;
+    use snodra_messaging::events::{LocalEventDispatcher, NoSagas};
+    use snodra_messaging::processors::DeadLetters;
+    let stores = InMemoryStores::new();
+    let (app, _) = app_with_letters(&stores).await;
+    let letter = stores.dead_letters().await.unwrap()[0].id.clone();
+    set_letter_version(&stores, &letter, Some("1")).await;
+    let mut registry = snodra_messaging::hub::HandlerRegistry::new();
+    registry.event::<Ticked, _, _>(|_, _| async { Ok(()) });
+    let dispatcher = Arc::new(LocalEventDispatcher::new(
+        Some(Arc::new(stores.store().clone())),
+        Arc::new(registry),
+        Arc::new(NoSagas),
+    ));
+    let racing: Arc<dyn snodra_messaging::store::DeadLetterStore> =
+        Arc::new(DeleteLosesTheRace(stores.store().dead_letters()));
+    let admin = DeadLetters::new(
+        Some(racing),
+        DeadLetterMode::Collection,
+        vec![("default".to_string(), dispatcher)],
+    );
+    assert_eq!(admin.retry(&letter).await.unwrap(), RetryResult::NotFound);
+    app.shutdown().await;
+}

@@ -117,7 +117,7 @@ pub fn request_outcome(result: Result<(), &MessagingError>) -> &'static str {
         return "ok";
     };
     match e {
-        MessagingError::NoHandler(_) => "no_handler",
+        MessagingError::NoHandler { .. } => "no_handler",
         MessagingError::Timeout(_) => "timeout",
         MessagingError::HandlerDisconnected(_) => "handler_disconnected",
         MessagingError::HandlerBusy { .. } => "resource_exhausted",

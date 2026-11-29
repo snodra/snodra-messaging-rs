@@ -444,7 +444,7 @@ impl Dispatcher {
                 },
             },
         }
-        .ok_or_else(|| MessagingError::NoHandler(req.r#type.clone()))?;
+        .ok_or_else(|| MessagingError::no_handler(req.r#type.clone()))?;
         let type_name = req.r#type.clone();
         let guard = self.registry.guard(&type_name).cloned();
         let (ctx, permit, payload) = match permit {
@@ -798,7 +798,7 @@ impl Dispatcher {
                     "{type_name} is not a streaming query handler (it answers mode SUBSCRIPTION)"
                 )));
             }
-            None => return Err(MessagingError::NoHandler(type_name.clone())),
+            None => return Err(MessagingError::no_handler(type_name.clone())),
         };
         let type_name = req.r#type.clone();
         let guard = self.registry.guard(&type_name).cloned();

@@ -39,7 +39,10 @@ struct Table {
     announced_full: bool,
 }
 
-/// The bounded set of skipped (scope, type, version) keys of one instance.
+/// The bounded set of skipped (scope, type, version) keys of one instance: one table, shared by
+/// the dispatcher of every processor, the partner sources, the webhook ingress and the dead-letter
+/// retries (`LocalEventDispatcher::with_skipped`), so the bound of 1,024 keys is the instance's, not
+/// each processor's.
 #[derive(Default)]
 pub struct SkippedVersions {
     table: Mutex<Table>,

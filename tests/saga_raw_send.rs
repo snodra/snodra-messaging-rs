@@ -587,7 +587,7 @@ fn the_retry_taxonomy_names_every_failure() {
     }
     let permanent = [
         (
-            MessagingError::NoHandler("t.Ping".into()),
+            MessagingError::no_handler("t.Ping"),
             FailureReason::NoHandler,
         ),
         (

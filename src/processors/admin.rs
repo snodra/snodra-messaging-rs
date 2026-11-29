@@ -35,7 +35,8 @@ pub enum RetryResult {
     NotFound,
     /// The letter's record names another version of its type than its processor consumes: it was
     /// deleted without running a handler, as the consumer skips such a record. The versions are
-    /// the letter's and the processor's.
+    /// the letter's and the processor's. A letter another instance deleted meanwhile is
+    /// [`NotFound`](Self::NotFound).
     Skipped {
         letter_version: u32,
         consumed_version: u32,
@@ -174,7 +175,11 @@ impl DeadLetters {
                 return Ok(RetryResult::NotRetriable);
             };
             if version != consumed {
-                self.store()?.delete(&letter.id).await?;
+                // Gone already (another instance's discard or retry won): nothing was skipped
+                // here, the letter was not found.
+                if !self.store()?.delete(&letter.id).await? {
+                    return Ok(RetryResult::NotFound);
+                }
                 dispatcher.skip_version(
                     &letter.processor,
                     &type_name,

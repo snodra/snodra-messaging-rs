@@ -132,8 +132,9 @@ pub(crate) fn chosen_timeout(
     set(per_call).or(set(default))
 }
 
-/// The request headers the library sets itself: [`SendOptions::headers`] may not carry them. The
-/// two schema version headers ([`crate::versions`]) are reserved as well.
+/// The request headers the library sets itself: [`SendOptions::headers`] may not carry them.
+/// Not listed here: the two schema version headers ([`crate::versions`]), reserved too, which
+/// [`reject_reserved_headers`] checks apart with their own matcher.
 const RESERVED_HEADERS: [&str; 5] = [
     "authorization",
     "traceparent",
@@ -1312,7 +1313,7 @@ impl Sender {
         );
         match result {
             Ok(_) => RawOutcome::Success,
-            Err(e @ MessagingError::NoHandler(_)) => RawOutcome::Transient(e.to_string()),
+            Err(e @ MessagingError::NoHandler { .. }) => RawOutcome::Transient(e.to_string()),
             Err(e) => classify_failure(&e),
         }
     }
@@ -1988,6 +1989,8 @@ impl Sender {
         // Every hop carries `chosen` whole, never what is left of it; the deadline bounds the walk.
         let (deadline, wait) = call_deadline(started, chosen);
         let mut declined: Vec<String> = Vec::new();
+        // The last hub's `NO_HANDLER`, kept whole: its message names the live versions.
+        let mut last_no_handler: Option<MessagingError> = None;
         loop {
             let mut answer = None;
             let sent = self
@@ -2032,8 +2035,11 @@ impl Sender {
                 (Ok(Some((_, guard, hub))), Some(rx)) => (guard, rx, hub),
                 (Ok(None), _) => {
                     self.take(&id);
-                    // Every live hub declined: the last `NO_HANDLER` is the answer.
-                    return Err(MessagingError::NoHandler(type_name.to_string()));
+                    // Every live hub declined: the last `NO_HANDLER` is the answer, with what the
+                    // hub said (the versions that are live, when the contract is not served).
+                    return Err(
+                        last_no_handler.unwrap_or_else(|| MessagingError::no_handler(type_name))
+                    );
                 }
                 (Err(e), _) => {
                     self.take(&id);
@@ -2043,8 +2049,9 @@ impl Sender {
             };
             // The hub emits TIMEOUT itself; the guard covers a hub that never answers at all.
             match tokio::time::timeout(guard, rx).await {
-                Ok(Ok(Outcome::Done(Err(MessagingError::NoHandler(_))))) => {
+                Ok(Ok(Outcome::Done(Err(no_handler @ MessagingError::NoHandler { .. })))) => {
                     tracing::debug!(r#type = type_name, hub = %hub, "no handler on this hub; trying the others");
+                    last_no_handler = Some(no_handler);
                     declined.push(hub);
                 }
                 Ok(Ok(Outcome::Done(result))) => return result,
@@ -2426,7 +2433,7 @@ mod tests {
         assert!(matches!(
             rejected.try_recv(),
             Ok(GatherEvent::Ended(Outcome::Done(Err(
-                MessagingError::NoHandler(_)
+                MessagingError::NoHandler { .. }
             ))))
         ));
         assert_eq!(sender.in_flight(), 0);
