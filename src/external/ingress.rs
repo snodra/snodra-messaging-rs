@@ -103,6 +103,9 @@ impl ExternalEventIngress {
         all.insert(headers::ID.to_string(), dedupe_id.clone());
         all.insert(headers::TYPE.to_string(), E::TYPE.to_string());
         all.insert(headers::SOURCE.to_string(), source.to_string());
+        // The version of the type the event is translated into, whatever header the caller gave.
+        crate::schema::check_version(E::TYPE, E::VERSION)?;
+        all.insert(headers::SCHEMA_VERSION.to_string(), E::VERSION.to_string());
         let ctx = MessageContext {
             message_id: dedupe_id.clone(),
             type_name: E::TYPE.to_string(),
@@ -118,6 +121,22 @@ impl ExternalEventIngress {
             .await?;
         if outcome == Outcome::NoInterest {
             tracing::warn!(source = %source, dedupe_key = %dedupe_key, r#type = E::TYPE, "webhook event has no handler or saga in this service");
+            return Ok(IngressResult::Accepted);
+        }
+        if outcome == Outcome::Skipped {
+            // Another version of the type than this service's handlers and sagas consume. A
+            // webhook is not a log to replay, so the report is rate-limited (once a minute per
+            // source, type and version), and bounded per instance.
+            let skipped = self.dispatcher.skipped_versions();
+            super::super::events::skipped::report(
+                skipped.log_every(
+                    source,
+                    E::TYPE,
+                    E::VERSION,
+                    crate::events::skipped::SKIP_LOG_INTERVAL,
+                ),
+                || tracing::info!(source = %source, r#type = E::TYPE, version = E::VERSION, first = %dedupe_key, "webhook events of another version of the type than this service's handlers and sagas consume are skipped (reported once a minute per source, type and version)"),
+            );
             return Ok(IngressResult::Accepted);
         }
         let marker = ProcessedMarker {

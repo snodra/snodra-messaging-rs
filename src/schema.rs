@@ -704,7 +704,7 @@ fn response_hint(request: &str, version: u32) -> String {
     )
 }
 
-fn check_version(type_name: &str, version: u32) -> Result<(), MessagingError> {
+pub(crate) fn check_version(type_name: &str, version: u32) -> Result<(), MessagingError> {
     if version < 1 {
         return Err(MessagingError::InvalidContract(format!(
             "The message type '{type_name}' has version {version}; a version is a positive integer (1 by default)"
@@ -794,12 +794,31 @@ pub fn event<E: Event>() -> Result<Document, MessagingError> {
     payload::<E>()
 }
 
-fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError> {
-    let title = format!("{}.Response", R::TYPE);
-    check_version(R::TYPE, R::VERSION)?;
+/// The version of the response document whose answer type is `T`: the version of a reply, item or
+/// initial type that is a message type (also through `Option`, `Box`, `Arc` and `Rc`), else 1.
+///
+/// This is the one function that decides it: the contract of a handled type declares it as the
+/// response version, and the request headers ([`crate::versions`]) carry it as
+/// `snodra-response-schema-version`.
+///
+/// # Errors
+/// [`MessagingError::InvalidContract`] naming the type when its version is below 1.
+pub fn response_version<T: MessageSchema>() -> Result<u32, MessagingError> {
     match T::named() {
         Some(named) => {
             check_version(named.name, named.version)?;
+            Ok(named.version)
+        }
+        None => Ok(1),
+    }
+}
+
+fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError> {
+    let title = format!("{}.Response", R::TYPE);
+    check_version(R::TYPE, R::VERSION)?;
+    let version = response_version::<T>()?;
+    match T::named() {
+        Some(named) => {
             if R::RESPONSE_SCHEMA_OVERRIDE.is_some() {
                 return Err(MessagingError::InvalidContract(format!(
                     "The message type '{}' has a response_schema, but its reply type is the message type '{}', which has its own document: give the checked-in schema to that type with `schema = include_str!(…)` instead",
@@ -816,7 +835,7 @@ fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError>
                 )));
             }
             if let Some(text) = named.schema_override {
-                return checked_override(named.name, text, named.version);
+                return checked_override(named.name, text, version);
             }
             let (schema, handwritten) = generate(
                 named.name,
@@ -824,18 +843,19 @@ fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError>
                 T::describe,
             )?;
             Ok(Document {
-                version: named.version,
+                version,
                 schema,
                 schema_override: handwritten,
             })
         }
         None => {
             if let Some(text) = R::RESPONSE_SCHEMA_OVERRIDE {
-                return checked_override(&title, text, 1);
+                return checked_override(&title, text, version);
             }
-            let (schema, handwritten) = generate(&title, &response_hint(R::TYPE, 1), T::describe)?;
+            let (schema, handwritten) =
+                generate(&title, &response_hint(R::TYPE, version), T::describe)?;
             Ok(Document {
-                version: 1,
+                version,
                 schema,
                 schema_override: handwritten,
             })
@@ -872,7 +892,7 @@ pub fn subscription_response<Q: SubscriptionQuery>() -> Result<Document, Messagi
             }
         }
     }
-    let version = initial.map_or(1, |n| n.version);
+    let version = response_version::<Q::Initial>()?;
     if let Some(text) = Q::RESPONSE_SCHEMA_OVERRIDE {
         return checked_override(&title, text, version);
     }

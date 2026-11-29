@@ -13,6 +13,7 @@ use crate::error::MessagingError;
 use crate::hub::sender::reject_reserved_headers;
 use crate::hub::{AbortOnDrop, HandlerRegistry, SendOptions, Sender, invocation_error};
 use crate::identity::Guard;
+use crate::versions::RequestVersions;
 
 /// What an adapter's error carries in `details` when the external call failed for a reason a
 /// later attempt may cure: the relay reads it to tell a transient failure from an ordinary
@@ -86,12 +87,15 @@ pub fn classify_failure(error: &MessagingError) -> RawOutcome {
 pub trait RawCommandSender: Send + Sync {
     /// `options.headers` reach the handler's `MessageContext.headers`; `options.routing_key` is
     /// the hub's routing key. The correlation id is the current handler context's, else a fresh
-    /// one.
+    /// one. `versions` are the two schema version headers the saga recorded with the command
+    /// (see [`crate::versions`]): they go on the request unchanged, on the in-process path too,
+    /// and are never given through `options.headers`, whose version names are reserved.
     fn send_raw<'a>(
         &'a self,
         type_name: &'a str,
         payload: Vec<u8>,
         options: SendOptions,
+        versions: RequestVersions,
     ) -> BoxFuture<'a, RawOutcome>;
 }
 
@@ -113,7 +117,13 @@ impl LocalRawCommandSender {
         self.registry.command_handler(type_name).is_some()
     }
 
-    async fn deliver(&self, type_name: &str, payload: Vec<u8>, options: SendOptions) -> RawOutcome {
+    async fn deliver(
+        &self,
+        type_name: &str,
+        payload: Vec<u8>,
+        options: SendOptions,
+        versions: RequestVersions,
+    ) -> RawOutcome {
         if let Err(e) = reject_reserved_headers(&options.headers) {
             return classify_failure(&e);
         }
@@ -127,6 +137,7 @@ impl LocalRawCommandSender {
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut headers = options.headers;
+        versions.set(&mut headers);
         headers.insert(
             hub_headers::CORRELATION_ID.to_string(),
             correlation_id.clone(),
@@ -174,8 +185,9 @@ impl RawCommandSender for LocalRawCommandSender {
         type_name: &'a str,
         payload: Vec<u8>,
         options: SendOptions,
+        versions: RequestVersions,
     ) -> BoxFuture<'a, RawOutcome> {
-        Box::pin(self.deliver(type_name, payload, options))
+        Box::pin(self.deliver(type_name, payload, options, versions))
     }
 }
 
@@ -213,11 +225,12 @@ impl RawCommandSender for LocalFirstSender {
         type_name: &'a str,
         payload: Vec<u8>,
         options: SendOptions,
+        versions: RequestVersions,
     ) -> BoxFuture<'a, RawOutcome> {
         if !self.through_hub && self.local.handles(type_name) {
-            Box::pin(self.local.deliver(type_name, payload, options))
+            Box::pin(self.local.deliver(type_name, payload, options, versions))
         } else {
-            Box::pin(self.hub.send_raw(type_name, payload, options))
+            Box::pin(self.hub.send_raw(type_name, payload, options, versions))
         }
     }
 }

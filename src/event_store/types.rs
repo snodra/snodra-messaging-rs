@@ -20,7 +20,14 @@ pub mod headers {
     /// The W3C trace context of the message that caused the event.
     pub const TRACEPARENT: &str = "traceparent";
 
-    /// The seven headers.
+    /// The version of the event's type, a positive integer as decimal text: on every event the
+    /// library publishes, always explicit (see [`crate::versions`]). It is not one of the seven
+    /// standard headers ([`ALL`]): an event store carries it like any other header. A consumer
+    /// skips a record that names another version than the one registered for its type, reads an
+    /// absent one as 1 and treats a malformed one as an invalid record.
+    pub const SCHEMA_VERSION: &str = crate::versions::PAYLOAD_VERSION_HEADER;
+
+    /// The seven standard headers (the schema version [`SCHEMA_VERSION`] comes on top of them).
     pub const ALL: [&str; 7] = [
         TYPE,
         ID,

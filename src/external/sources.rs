@@ -86,6 +86,8 @@ pub trait ExternalSourceProvider: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranslatedEvent {
     type_name: &'static str,
+    /// The version of the event type the record is translated into.
+    version: u32,
     payload: Vec<u8>,
     dedupe_key: Option<String>,
 }
@@ -95,8 +97,10 @@ impl TranslatedEvent {
         event: &E,
         dedupe_key: Option<String>,
     ) -> Result<TranslatedEvent, MessagingError> {
+        crate::schema::check_version(E::TYPE, E::VERSION)?;
         Ok(TranslatedEvent {
             type_name: E::TYPE,
+            version: E::VERSION,
             payload: codec::encode(event)?,
             dedupe_key,
         })
@@ -104,6 +108,12 @@ impl TranslatedEvent {
 
     pub fn type_name(&self) -> &'static str {
         self.type_name
+    }
+
+    /// The version of the event type the record became: the handlers see it as
+    /// `snodra-schema-version`, whatever header the partner's record carried.
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     pub fn payload(&self) -> &[u8] {
@@ -340,6 +350,11 @@ impl ExternalSources {
         hdrs.insert(headers::ID.to_string(), dedupe_id.clone());
         hdrs.insert(headers::TYPE.to_string(), translated.type_name.to_string());
         hdrs.insert(headers::SOURCE.to_string(), source.name.clone());
+        // The version of the type the record is translated into, whatever the partner's record said.
+        hdrs.insert(
+            headers::SCHEMA_VERSION.to_string(),
+            translated.version.to_string(),
+        );
         let ctx = MessageContext {
             message_id: dedupe_id.clone(),
             type_name: translated.type_name.to_string(),
@@ -348,9 +363,24 @@ impl ExternalSources {
             authorization: None,
             headers: hdrs,
         };
-        self.dispatcher
+        let outcome = self
+            .dispatcher
             .dispatch(&dedupe_id, translated.type_name, &translated.payload, &ctx)
-            .await
-            .map(|_| ())
+            .await?;
+        if outcome == crate::events::dispatch::Outcome::Skipped {
+            // The record was translated into a version of the type that no handler or saga here
+            // consumes: counted in the log like a processor's skip, once per source, type and
+            // version at info.
+            self.dispatcher.skip_version(
+                &source.name,
+                translated.type_name,
+                &dedupe_id,
+                translated.version,
+                self.dispatcher
+                    .registered_version(translated.type_name)
+                    .unwrap_or(translated.version),
+            );
+        }
+        Ok(())
     }
 }

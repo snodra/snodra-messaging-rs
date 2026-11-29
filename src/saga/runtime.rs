@@ -38,8 +38,8 @@ use super::metrics::{EventOutcome, SagaMetrics};
 use super::ports::SagaPorts;
 use super::retry::SagaRetry;
 use super::store::{
-    Association, DeadlineDocument, DeadlineStatus, SagaDispatchDocument, SagaDocument,
-    SagaFailureDocument,
+    Association, DeadlineDocument, DeadlineStatus, DispatchKind, SagaDispatchDocument,
+    SagaDocument, SagaFailureDocument,
 };
 use crate::codec;
 use crate::context::MessageContext;
@@ -47,6 +47,7 @@ use crate::error::MessagingError;
 use crate::events::SagaStage;
 use crate::store::{StoreError, Tx};
 use crate::types::MessageType;
+use crate::versions::{PAYLOAD_VERSION_HEADER, RequestVersions};
 
 /// The header of a `saga_dispatch` entry that carries the correlation id of the message that
 /// caused it.
@@ -998,7 +999,7 @@ fn plan(
                 kind: d.kind,
                 type_name: d.type_name.to_string(),
                 payload: d.payload,
-                headers: dispatch_headers(ctx),
+                headers: dispatch_headers(ctx, d.kind, d.versions),
                 routing_key: d.routing_key,
                 created_at_ms: now_ms,
                 dispatched_at_ms: None,
@@ -1052,14 +1053,30 @@ fn plan(
 
 /// The headers of a dispatch entry: the correlation id of the message that caused it and, when
 /// that message carried a valid one, its `traceparent` (the trace floor: the relay sends the
-/// command, or publishes the event, in that trace).
-fn dispatch_headers(ctx: &MessageContext) -> HashMap<String, String> {
+/// command, or publishes the event, in that trace), and the schema versions recorded with the
+/// message: both version headers for a command, `snodra-schema-version` for an event. The relay
+/// forwards exactly those, whenever it runs (after a restart too, from the store); an entry stored
+/// before they were recorded has none and reads as version 1.
+fn dispatch_headers(
+    ctx: &MessageContext,
+    kind: DispatchKind,
+    versions: RequestVersions,
+) -> HashMap<String, String> {
     let mut headers = HashMap::from([(
         DISPATCH_CORRELATION_HEADER.to_string(),
         ctx.correlation_id.clone(),
     )]);
     if let Some(tp) = ctx.traceparent() {
         headers.insert(DISPATCH_TRACEPARENT_HEADER.to_string(), tp.to_string());
+    }
+    match kind {
+        DispatchKind::Command => versions.set(&mut headers),
+        DispatchKind::Event => {
+            headers.insert(
+                PAYLOAD_VERSION_HEADER.to_string(),
+                versions.payload.to_string(),
+            );
+        }
     }
     headers
 }

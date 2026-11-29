@@ -10,6 +10,7 @@ use super::store::DispatchKind;
 use crate::context::MessageContext;
 use crate::error::MessagingError;
 use crate::types::{Command, Event};
+use crate::versions::RequestVersions;
 
 /// Entries of one saga handling take `seq = version * SEQ_STRIDE + index`, so the index must stay
 /// below it (at most 999 messages per handling).
@@ -25,6 +26,9 @@ pub(crate) struct RecordedDispatch {
     pub payload: String,
     /// A command's routing key or an event's key.
     pub routing_key: Option<String>,
+    /// The schema versions recorded with it: the request type's and the response's for a
+    /// command, the event type's (response 1) for an event.
+    pub versions: RequestVersions,
 }
 
 /// An association change, in the order the handlers asked for it.
@@ -118,12 +122,24 @@ impl SagaContext {
 
     /// Records a command: dispatched after commit, in call order, with the idempotency key
     /// `<sagaId>:<seq>`; never for a state that rolled back. A saga does not wait for the reply.
+    ///
+    /// The command is recorded with the two schema versions it will be sent with
+    /// ([`crate::versions`]): the version of `C` and the response version of `C::Reply` (the
+    /// version of the reply when it is a message type, else 1), and the relay forwards exactly
+    /// those, also after a restart.
     pub fn send<C: Command>(
         &mut self,
         command: &C,
         routing_key: Option<&str>,
     ) -> Result<(), MessagingError> {
-        self.record(DispatchKind::Command, C::TYPE, command, routing_key)
+        let versions = RequestVersions::of::<C, C::Reply>()?;
+        self.record(
+            DispatchKind::Command,
+            C::TYPE,
+            command,
+            routing_key,
+            versions,
+        )
     }
 
     /// Records an event: published through the outbox after commit, in call order.
@@ -137,7 +153,13 @@ impl SagaContext {
         // naming the event, instead of the entry later. The store's
         // `SagaDispatchStore::record` refuses it too, in the saga's transaction.
         crate::events::check_payload(E::TYPE, &serde_json::to_value(event)?)?;
-        self.record(DispatchKind::Event, E::TYPE, event, key)
+        // The published event carries the version of its type as `snodra-schema-version`.
+        crate::schema::check_version(E::TYPE, E::VERSION)?;
+        let versions = RequestVersions {
+            payload: E::VERSION,
+            response: 1,
+        };
+        self.record(DispatchKind::Event, E::TYPE, event, key, versions)
     }
 
     fn record<M: Serialize>(
@@ -146,6 +168,7 @@ impl SagaContext {
         type_name: &'static str,
         message: &M,
         routing_key: Option<&str>,
+        versions: RequestVersions,
     ) -> Result<(), MessagingError> {
         let recorded = self.effects.dispatches.len();
         if recorded >= (SEQ_STRIDE - 1) as usize {
@@ -160,6 +183,7 @@ impl SagaContext {
             type_name,
             payload: serde_json::to_string(message)?,
             routing_key: routing_key.map(str::to_string),
+            versions,
         });
         Ok(())
     }
@@ -293,12 +317,14 @@ mod tests {
                     type_name: "t.Charge",
                     payload: r#"{"amount":5}"#.into(),
                     routing_key: Some("o-1".into()),
+                    versions: RequestVersions::default(),
                 },
                 RecordedDispatch {
                     kind: DispatchKind::Event,
                     type_name: "t.Charged",
                     payload: r#"{"amount":5}"#.into(),
                     routing_key: None,
+                    versions: RequestVersions::default(),
                 },
             ]
         );

@@ -318,8 +318,11 @@ impl RawCommandSender for ScriptedSender {
         type_name: &'a str,
         payload: Vec<u8>,
         options: SendOptions,
+        versions: snodra_messaging::versions::RequestVersions,
     ) -> BoxFuture<'a, RawOutcome> {
         Box::pin(async move {
+            let mut options = options;
+            versions.set(&mut options.headers);
             let current = MessageContext::current();
             let call = Arc::new(Call {
                 type_name: type_name.to_string(),
@@ -1804,4 +1807,224 @@ async fn a_failure_notice_whose_settling_write_fails_is_retried_on_its_own_and_t
         "the repeat was harmless"
     );
     assert_eq!(rl.sender.calls().len(), 2);
+}
+
+// ---- schema versions through the relay -----------------------------------------------------------------
+
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
+#[serde(rename_all = "camelCase")]
+struct VersionedCharge {
+    r#ref: String,
+}
+message_type!(VersionedCharge, "rl.VersionedCharge", version = 3);
+impl Command for VersionedCharge {
+    type Reply = VersionedReceipt;
+}
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
+struct VersionedReceipt {}
+message_type!(VersionedReceipt, "rl.VersionedReceipt", version = 8);
+
+message!(VersionedStart, "rl.VersionedStart", Event, { order_id: String });
+impl Event for VersionedStart {}
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
+#[serde(rename_all = "camelCase")]
+struct Versioned4 {
+    order_id: String,
+}
+message_type!(Versioned4, "rl.Versioned4", version = 4);
+impl Event for Versioned4 {}
+
+/// A saga that sends a versioned command and publishes a versioned event.
+fn versioned_saga() -> SagaType {
+    SagaDefinition::<Order>::new("rl.Versioned")
+        .start_on::<VersionedStart>(
+            "orderId",
+            |e| Some(e.order_id.clone()),
+            |s, e, ctx| {
+                s.order_id = Some(e.order_id.clone());
+                ctx.send(
+                    &VersionedCharge {
+                        r#ref: e.order_id.clone(),
+                    },
+                    None,
+                )?;
+                ctx.publish(
+                    &Versioned4 {
+                        order_id: e.order_id.clone(),
+                    },
+                    None,
+                )
+            },
+        )
+        .build()
+        .unwrap()
+}
+
+impl Rl {
+    async fn start_versioned() -> Rl {
+        let mut rl = Rl::start().await;
+        rl.runtime = Arc::new(SagaRuntime::new(
+            vec![versioned_saga()],
+            rl.store.ports(),
+            rl.store.clock.clock(),
+            SagaRetry::new(RetryPolicy {
+                max_attempts: 2,
+                initial_backoff: Duration::from_millis(1),
+                multiplier: 1.0,
+                max_backoff: Duration::from_millis(1),
+            }),
+            Arc::new(NoopSagaMetrics),
+        ));
+        rl
+    }
+}
+
+/// A saga command carries the versions through the relay: recorded with the dispatch entry when
+/// the saga sent it, forwarded unchanged when the relay sends it (never as user headers).
+#[tokio::test]
+async fn a_saga_command_carries_the_versions_through_the_relay() {
+    let rl = Rl::start_versioned().await;
+    rl.deliver(
+        &VersionedStart {
+            order_id: "o1".into(),
+        },
+        "cause",
+    )
+    .await;
+    let saga = rl.saga_of("rl.Versioned", "o1").await;
+    let entries = rl.store.dispatch_of(&saga.id).await;
+    let command = entries
+        .iter()
+        .find(|e| e.kind == DispatchKind::Command)
+        .unwrap();
+    assert_eq!(command.headers["snodra-schema-version"], "3");
+    assert_eq!(
+        command.headers["snodra-response-schema-version"], "8",
+        "the version of the reply type"
+    );
+    let event = entries
+        .iter()
+        .find(|e| e.kind == DispatchKind::Event)
+        .unwrap();
+    assert_eq!(event.headers["snodra-schema-version"], "4");
+    assert!(!event.headers.contains_key("snodra-response-schema-version"));
+
+    rl.relay().poll_once().await.unwrap();
+
+    let calls = rl.sender.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].headers["snodra-schema-version"], "3");
+    assert_eq!(calls[0].headers["snodra-response-schema-version"], "8");
+    // The event the relay published carries its recorded version.
+    let outbox: Vec<OutboxDocument> = rl
+        .store
+        .outbox()
+        .await
+        .into_iter()
+        .map(outbox_document)
+        .collect();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].headers["snodra-schema-version"], "4");
+}
+
+/// The relay reads each recorded header on its own, treats an old entry without them as version 1,
+/// and gives up a stored value that is not a version (it cannot succeed on a retry).
+#[tokio::test]
+async fn the_relay_reads_recorded_versions_per_header_and_reads_old_entries_as_version_one() {
+    let rl = Rl::start().await;
+    // An entry stored before versions were recorded.
+    rl.record_charge("old", 1000).await;
+    // Only the response version recorded.
+    rl.record_charge("half", 1000).await;
+    rl.store.edit(|c| {
+        c.dispatch
+            .iter_mut()
+            .find(|e| e.saga_id == "half")
+            .unwrap()
+            .headers
+            .insert("snodra-response-schema-version".into(), "6".into());
+    });
+    // A value that is not a version.
+    rl.record_charge("bad", 1000).await;
+    rl.store.edit(|c| {
+        c.dispatch
+            .iter_mut()
+            .find(|e| e.saga_id == "bad")
+            .unwrap()
+            .headers
+            .insert("snodra-schema-version".into(), "0".into());
+    });
+
+    rl.relay().poll_once().await.unwrap();
+
+    let calls = rl.sender.calls();
+    let of = |saga: &str| {
+        calls
+            .iter()
+            .find(|c| c.headers["idempotency-key"].starts_with(saga))
+            .unwrap_or_else(|| panic!("no call for {saga}"))
+    };
+    assert_eq!(of("old").headers["snodra-schema-version"], "1");
+    assert_eq!(of("old").headers["snodra-response-schema-version"], "1");
+    assert_eq!(of("half").headers["snodra-schema-version"], "1");
+    assert_eq!(of("half").headers["snodra-response-schema-version"], "6");
+    assert!(
+        calls
+            .iter()
+            .all(|c| !c.headers["idempotency-key"].starts_with("bad")),
+        "never sent"
+    );
+    let failed = rl.entry("bad:1000").await;
+    assert!(failed.failed_at_ms.is_some());
+    assert_eq!(failed.failure_reason, Some(FailureReason::Invalid));
+    assert!(failed.failure_message.unwrap().contains("not a version"));
+}
+
+/// The in-process path of the relay (a command this instance handles) carries the versions too.
+#[tokio::test]
+async fn the_in_process_relay_path_carries_the_recorded_versions() {
+    let rl = Rl::start().await;
+    rl.record_charge("s1", 1000).await;
+    rl.store.edit(|c| {
+        let headers = &mut c.dispatch[0].headers;
+        headers.insert("snodra-schema-version".into(), "5".into());
+        headers.insert("snodra-response-schema-version".into(), "8".into());
+    });
+    rl.local_relay().poll_once().await.unwrap();
+    let charged = rl.adapter.charged.lock().unwrap();
+    assert_eq!(charged.len(), 1);
+    assert_eq!(charged[0].1.headers["snodra-schema-version"], "5");
+    assert_eq!(charged[0].1.headers["snodra-response-schema-version"], "8");
+}
+
+/// A stored entry whose headers name the version headers is never forwarded as user headers: the
+/// relay strips them from the options and sends them as the versions.
+#[tokio::test]
+async fn the_relay_strips_stored_version_headers_from_the_options() {
+    let rl = Rl::start().await;
+    rl.record_charge("s1", 1000).await;
+    rl.store.edit(|c| {
+        c.dispatch[0]
+            .headers
+            .insert("Snodra-Schema-Version".into(), "7".into());
+    });
+    rl.relay().poll_once().await.unwrap();
+    // A differently cased stored name is not a recorded version (the recorded names are lower
+    // case): it is dropped, not sent as a header the send would refuse as reserved.
+    let calls = rl.sender.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].headers["snodra-schema-version"], "1");
+    assert!(!calls[0].headers.contains_key("Snodra-Schema-Version"));
+}
+
+/// The library-local failure notice carries version 1 in its context and reaches its handlers.
+#[tokio::test]
+async fn the_failure_notice_reaches_its_handlers_with_its_version() {
+    let rl = Rl::start_with(true).await;
+    rl.record("s1", 1000, "rl.Nobody", r#"{"ref":"x"}"#).await;
+    rl.local_relay().poll_once().await.unwrap();
+    await_true("the notice was handled", || async {
+        !rl.watcher.seen.lock().unwrap().is_empty()
+    })
+    .await;
 }

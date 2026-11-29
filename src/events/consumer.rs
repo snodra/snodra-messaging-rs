@@ -49,12 +49,21 @@ use crate::store::{
     DeadLetterError, DeadLetterReason, DeadLetterStore, MAX_ERROR_MESSAGE_CHARS, Parked,
 };
 use crate::time::now_ms;
+use crate::versions::header_version;
 
 /// What to do with a record, decided before any database work.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordDisposition {
     /// Acknowledge it and move on; the reason is logged (never the payload).
     Skip(&'static str),
+    /// The record names another version of its type than the processor consumes: acknowledge it,
+    /// never retry it, never a dead letter (a newer publisher and an older consumer coexist).
+    SkipVersion {
+        type_name: String,
+        id: String,
+        version: u32,
+        consumes: u32,
+    },
     Handle {
         type_name: String,
         id: String,
@@ -79,6 +88,7 @@ pub fn classify(
 
 /// [`classify`] with the interest in a type given as a predicate: the dispatcher's, which is an
 /// ordinary event handler or a saga type (a record only a saga wants is handled, not skipped).
+/// Every version of an event type is taken: see [`classify_versioned`].
 pub fn classify_with(
     hdrs: &HashMap<String, String>,
     payload: &[u8],
@@ -87,25 +97,62 @@ pub fn classify_with(
     position: &str,
     interested: impl Fn(&str) -> bool,
 ) -> RecordDisposition {
+    classify_versioned(hdrs, payload, source, segment, position, interested, |_| {
+        None
+    })
+}
+
+/// [`classify_with`] that also knows the version of each event type the processor consumes
+/// (`consumes`: `None` for a type with no version to compare). The order is the type, the interest,
+/// the version, then the payload: a record of another version than the one consumed is
+/// [`SkipVersion`](RecordDisposition::SkipVersion) (an absent `snodra-schema-version` header reads
+/// as 1); a header that is not a version (`[1-9][0-9]*` that fits 32 bits) makes the record
+/// invalid.
+pub fn classify_versioned(
+    hdrs: &HashMap<String, String>,
+    payload: &[u8],
+    source: &str,
+    segment: &str,
+    position: &str,
+    interested: impl Fn(&str) -> bool,
+    consumes: impl Fn(&str) -> Option<u32>,
+) -> RecordDisposition {
     let Some(type_name) = hdrs.get(headers::TYPE).filter(|t| !t.trim().is_empty()) else {
         return RecordDisposition::Skip("record without type header");
     };
     if !interested(type_name) {
         return RecordDisposition::Skip(NO_HANDLER);
     }
-    if !codec::is_json_object(payload) {
-        return RecordDisposition::Skip("payload is not a JSON object");
-    }
     let id = hdrs
         .get(headers::ID)
         .filter(|i| !i.trim().is_empty())
         .cloned()
         .unwrap_or_else(|| format!("{source}-{segment}-{position}"));
+    if let Some(consumes) = consumes(type_name) {
+        let Some(version) = header_version(hdrs.get(headers::SCHEMA_VERSION).map(String::as_str))
+        else {
+            return RecordDisposition::Skip(NOT_A_VERSION);
+        };
+        if version != consumes {
+            return RecordDisposition::SkipVersion {
+                type_name: type_name.clone(),
+                id,
+                version,
+                consumes,
+            };
+        }
+    }
+    if !codec::is_json_object(payload) {
+        return RecordDisposition::Skip("payload is not a JSON object");
+    }
     RecordDisposition::Handle {
         type_name: type_name.clone(),
         id,
     }
 }
+
+/// Why a record whose version header is not a version is invalid.
+const NOT_A_VERSION: &str = "snodra-schema-version header is not a version";
 
 /// How often the processor's dead letters are counted (every 30 s).
 pub const DEAD_LETTERS_SAMPLE: Duration = Duration::from_secs(30);
@@ -491,15 +538,30 @@ impl EventConsumer {
         }
         let source = &self.subscription.source;
         let payload = record.payload.as_slice();
-        let (type_name, id) = match classify_with(
+        let (type_name, id) = match classify_versioned(
             hdrs,
             payload,
             source,
             &record.segment,
             &record.position,
             |t| self.dispatcher.interested_here(t),
+            |t| self.dispatcher.registered_version(t),
         ) {
             RecordDisposition::Skip(NO_HANDLER) => {
+                self.consumed(&type_label, Consumed::Skipped);
+                return Done::Ack { processed: false };
+            }
+            // Another version of a type this processor consumes: not its contract. Skipped and
+            // acknowledged (the position advances), counted like a type nobody handles, never
+            // retried and never a dead letter.
+            RecordDisposition::SkipVersion {
+                type_name,
+                id,
+                version,
+                consumes,
+            } => {
+                self.dispatcher
+                    .skip_version(&self.name, &type_name, &id, version, consumes);
                 self.consumed(&type_label, Consumed::Skipped);
                 return Done::Ack { processed: false };
             }

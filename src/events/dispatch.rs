@@ -20,11 +20,13 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use tokio::sync::Mutex;
 
+use super::skipped::SkippedVersions;
 use crate::context::{CURRENT, MessageContext};
 use crate::error::MessagingError;
 use crate::hub::{EventContext, HandlerRegistry};
 use crate::store::{MessageStore, ProcessedMarker, Tx};
 use crate::time::now_ms;
+use crate::versions::{PAYLOAD_VERSION_HEADER, header_version};
 
 /// What running an event handler without a store fails with.
 pub(crate) const HANDLER_NEEDS_STORE: &str =
@@ -42,6 +44,9 @@ pub enum Outcome {
     /// No ordinary handler, and the saga stage is interested in the type but the event reached no
     /// saga instance (the relay logs and counts a `SagaCommandFailed` nobody got).
     Unclaimed,
+    /// The event names another version of the type than the one every interested handler and saga
+    /// consumes: nothing was done and no marker written.
+    Skipped,
 }
 
 /// The second stage of local event dispatch: the saga runtime. `interested` says whether any saga
@@ -68,6 +73,17 @@ pub trait SagaStage: Send + Sync {
     /// must describe them here, or its start fails.
     fn event_consumers(&self) -> Vec<crate::hub::EventConsumer> {
         Vec::new()
+    }
+
+    /// The version of the event type `type_name` the sagas consume (every consumer of a type
+    /// declares the same one); `None` when no saga consumes it, or the stage does not say: any
+    /// version is then taken.
+    fn event_version(&self, type_name: &str) -> Option<u32> {
+        self.event_consumers()
+            .iter()
+            .find(|c| c.event_type == type_name)
+            .and_then(|c| c.document.as_ref().ok())
+            .map(|d| d.version)
     }
 
     fn process<'a>(
@@ -107,6 +123,9 @@ pub struct LocalEventDispatcher {
     /// The named processors whose stage 1 a [`dispatch`](Self::dispatch) also runs:
     /// the local entry points reach every processor's handlers.
     fan_out: Vec<Arc<LocalEventDispatcher>>,
+    /// The skipped (scope, type, version) already reported at info: one per instance, shared by
+    /// the dispatchers of the application (see [`with_skipped`](Self::with_skipped)).
+    skipped: Arc<SkippedVersions>,
 }
 
 /// How stage 1 ended when it did not fail.
@@ -182,7 +201,20 @@ impl LocalEventDispatcher {
             stage,
             marker_prefix: crate::processors::marker_prefix(crate::processors::DEFAULT_PROCESSOR),
             fan_out: Vec::new(),
+            skipped: Arc::new(SkippedVersions::new()),
         }
+    }
+
+    /// Reports skipped versions through `skipped`, the table of the whole instance: every
+    /// dispatcher of the application shares one, so its bound (1,024 keys) is the instance's.
+    pub fn with_skipped(mut self, skipped: Arc<SkippedVersions>) -> LocalEventDispatcher {
+        self.skipped = skipped;
+        self
+    }
+
+    /// The skipped versions this dispatcher reports through.
+    pub fn skipped_versions(&self) -> &Arc<SkippedVersions> {
+        &self.skipped
     }
 
     /// The named processors' dispatchers: [`dispatch`](Self::dispatch), the path of
@@ -218,6 +250,34 @@ impl LocalEventDispatcher {
         self.registry.has_event_handler(type_name)
     }
 
+    /// Reports a record of `scope` (a processor, or the source of a webhook) that names another
+    /// version of `type_name` than the `consumes` this instance's handlers do: debug for every
+    /// record, info once for the first skip of each (scope, type, version), bounded per instance.
+    pub fn skip_version(
+        &self,
+        scope: &str,
+        type_name: &str,
+        id: &str,
+        version: u32,
+        consumes: u32,
+    ) {
+        tracing::debug!(scope = %scope, r#type = %type_name, id = %id, version, consumes, "an event record is another version of its type than the processor consumes; skipping it");
+        super::skipped::report(
+            self.skipped.log_once(scope, type_name, version),
+            || tracing::info!(scope = %scope, r#type = %type_name, version, consumes, "events of another version of a type are skipped: a publisher is on a different version"),
+        );
+    }
+
+    /// The version of the event type `type_name` this dispatcher's processor consumes: the one its
+    /// ordinary handlers declare, else (the saga stage runs in the default processor only) the
+    /// sagas'. `None` when it consumes the type with no version to compare (nothing here consumes
+    /// it, or a stage that does not say). A record that names another version is skipped.
+    pub fn registered_version(&self, type_name: &str) -> Option<u32> {
+        self.registry
+            .event_version(type_name)
+            .or_else(|| self.stage.event_version(type_name))
+    }
+
     /// Every type this dispatcher handles (the ordinary handlers' and the sagas'), sorted.
     pub fn event_types(&self) -> Vec<String> {
         let mut all = self.registry.event_types();
@@ -244,17 +304,47 @@ impl LocalEventDispatcher {
         if !self.interested(type_name) {
             return Ok(Outcome::NoInterest);
         }
+        // A handler or saga consumes the version of its event type: the event's own (`snodra-schema-
+        // version`, absent reads as 1) decides who gets it. A header that is not a version is an
+        // invalid event.
+        let version = header_version(ctx.headers.get(PAYLOAD_VERSION_HEADER).map(String::as_str))
+            .ok_or_else(|| {
+                MessagingError::InvalidMessage(format!(
+                    "the {PAYLOAD_VERSION_HEADER} header {:?} of the event {dedupe_id} is not a version (a positive integer up to {})",
+                    ctx.headers[PAYLOAD_VERSION_HEADER],
+                    u32::MAX
+                ))
+            })?;
+        let consumes =
+            |d: &LocalEventDispatcher| d.registry.event_version(type_name) == Some(version);
+        let wanting = std::iter::once(self)
+            .chain(self.fan_out.iter().map(Arc::as_ref))
+            .filter(|d| d.registry.has_event_handler(type_name))
+            .count();
+        let saga_interested = self.stage.interested(type_name);
+        let saga = saga_interested
+            && self
+                .stage
+                .event_version(type_name)
+                .is_none_or(|v| v == version);
+        let ones: Vec<&LocalEventDispatcher> = std::iter::once(self)
+            .chain(self.fan_out.iter().map(Arc::as_ref))
+            .filter(|d| d.registry.has_event_handler(type_name) && consumes(d))
+            .collect();
+        if ones.is_empty() && !saga && (wanting > 0 || saga_interested) {
+            return Ok(Outcome::Skipped);
+        }
         // Every processor's stage 1, each in its own transaction, then the sagas once.
         let mut stage_ones: Vec<Result<StageOneDone, MessagingError>> = Vec::new();
-        for d in std::iter::once(self).chain(self.fan_out.iter().map(Arc::as_ref)) {
-            if d.registry.has_event_handler(type_name) {
+        for d in ones {
+            {
                 stage_ones.push(
                     d.stage_one_done(dedupe_id, type_name, payload, ctx, LOCAL)
                         .await,
                 );
             }
         }
-        let stage_two = if self.stage.interested(type_name) {
+        let stage_two = if saga {
             Some(self.stage.process(type_name, payload, ctx).await)
         } else {
             None

@@ -14,7 +14,9 @@
 //!   (`failed_at`, `INVALID`, logged at error) and the saga's later entries continue.
 //! - A COMMAND entry is sent as raw bytes by wire type name ([`RawCommandSender`]; the sender owns
 //!   the no-retry rule) with the headers `idempotency-key` = `<sagaId>:<seq>` (the
-//!   entry's id) and `saga-id`, the entry's routing key and the correlation id of the message that
+//!   entry's id) and `saga-id`, the two schema version headers the saga recorded with the command
+//!   (forwarded unchanged, also from the store after a restart; an old entry without them reads as
+//!   version 1), the entry's routing key and the correlation id of the message that
 //!   caused it as the request's correlation, with no caller identity. It is marked dispatched
 //!   after the reply, so a crash in between re-sends it with the same key (an idempotent adapter
 //!   then runs its body once).
@@ -66,6 +68,7 @@ use crate::retry::RetryPolicy;
 use crate::store::TxProvider;
 use crate::time::{after, rfc3339};
 use crate::types::MessageType;
+use crate::versions::{PAYLOAD_VERSION_HEADER, RequestVersions, header_version};
 
 const STOP_JOIN: Duration = Duration::from_secs(15);
 const MIN_RENEW_PERIOD: Duration = Duration::from_millis(10);
@@ -351,11 +354,30 @@ impl SagaDispatchRelay {
             .get(DISPATCH_CORRELATION_HEADER)
             .cloned()
             .unwrap_or_else(|| entry.id.clone());
+        // The version of the event type the saga recorded; an entry stored before it was recorded
+        // reads as version 1, and a stored value that is not a version can never be published.
+        let Some(version) = header_version(
+            entry
+                .headers
+                .get(PAYLOAD_VERSION_HEADER)
+                .map(String::as_str),
+        ) else {
+            return self
+                .fail_event(
+                    entry,
+                    &format!(
+                        "the recorded {PAYLOAD_VERSION_HEADER} of {} is {:?}, not a version",
+                        entry.type_name, entry.headers[PAYLOAD_VERSION_HEADER]
+                    ),
+                )
+                .await;
+        };
         let outbox = match self.events.raw_entry(
             &entry.type_name,
             entry.routing_key.as_deref(),
             &entry.payload,
             &correlation,
+            version,
         ) {
             // Published in the trace of the event that caused it.
             Ok(mut outbox) => {
@@ -460,12 +482,29 @@ impl SagaDispatchRelay {
             .get(DISPATCH_CORRELATION_HEADER)
             .cloned()
             .unwrap_or_else(|| entry.id.clone());
+        // The versions recorded with the command, read per header: a stored value that is not a
+        // version is an entry the library cannot have written, and sending it again cannot succeed.
+        let versions = match RequestVersions::recorded(&entry.headers) {
+            Ok(versions) => versions,
+            Err(name) => {
+                let message = format!(
+                    "the recorded {name} of {} is {:?}, not a version",
+                    entry.type_name, entry.headers[name]
+                );
+                self.fail(entry, FailureReason::Invalid, &message, entry.attempts)
+                    .await?;
+                return Ok(true);
+            }
+        };
+        // The version headers are not user headers: they travel as `versions`, never in the
+        // options (whose names are reserved).
         let mut headers: HashMap<String, String> = entry
             .headers
             .iter()
             .filter(|(k, _)| {
                 k.as_str() != DISPATCH_CORRELATION_HEADER
                     && k.as_str() != DISPATCH_TRACEPARENT_HEADER
+                    && !crate::versions::is_reserved_version_header(k)
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -496,6 +535,7 @@ impl SagaDispatchRelay {
                 &entry.type_name,
                 entry.payload.clone().into_bytes(),
                 options,
+                versions,
             ),
         );
         tokio::pin!(send);
@@ -659,6 +699,10 @@ impl SagaDispatchRelay {
                 ("id".to_string(), dedupe.clone()),
                 ("type".to_string(), type_name.to_string()),
                 ("correlationId".to_string(), correlation),
+                (
+                    PAYLOAD_VERSION_HEADER.to_string(),
+                    SagaCommandFailed::VERSION.to_string(),
+                ),
             ]),
             ..Default::default()
         };
@@ -678,6 +722,20 @@ impl SagaDispatchRelay {
                 };
                 tracing::error!(
                     "Saga {} command {} ({}) failed with {} and {why}: {}",
+                    entry.saga_id,
+                    entry.id,
+                    entry.type_name,
+                    reason_name(reason),
+                    entry.failure_message.as_deref().unwrap_or_default()
+                );
+            }
+            // The notice is version 1 of a library type: only a handler registered for another
+            // version of it (it cannot be) would skip it.
+            Ok(Outcome::Skipped) => {
+                self.metrics
+                    .command_failure_unhandled(&entry.type_name, reason);
+                tracing::error!(
+                    "Saga {} command {} ({}) failed with {} and no handler consumes this version of SagaCommandFailed: {}",
                     entry.saga_id,
                     entry.id,
                     entry.type_name,

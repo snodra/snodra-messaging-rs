@@ -916,6 +916,7 @@ async fn a_retryable_adapter_failure_through_the_local_sender_is_transient() {
             "ex.Print",
             br#"{"jobId":"j1","name":"hi"}"#.to_vec(),
             options,
+            snodra_messaging::versions::RequestVersions::default(),
         )
         .await;
 

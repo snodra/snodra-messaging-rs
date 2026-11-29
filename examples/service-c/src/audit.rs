@@ -234,7 +234,7 @@ impl From<DeadLetter> for LetterView {
     }
 }
 
-/// What a retry did: the `result` (`Retried`, `Duplicate`, `Failed`, `Blocked`, `NotRetriable`,
+/// What a retry did: the `result` (`Retried`, `Duplicate`, `Failed`, `Blocked`, `Skipped`, `NotRetriable`,
 /// `NotFound`) and its `detail` (the failure, the blocking letter).
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct RetryView {
@@ -251,6 +251,15 @@ impl From<RetryResult> for RetryView {
             RetryResult::Blocked(head) => ("Blocked", Some(head)),
             RetryResult::NotRetriable => ("NotRetriable", None),
             RetryResult::NotFound => ("NotFound", None),
+            RetryResult::Skipped {
+                letter_version,
+                consumed_version,
+            } => (
+                "Skipped",
+                Some(format!(
+                    "letter is version {letter_version}, the processor consumes version {consumed_version}"
+                )),
+            ),
         };
         RetryView { result, detail }
     }

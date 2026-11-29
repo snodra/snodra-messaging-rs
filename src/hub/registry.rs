@@ -695,6 +695,18 @@ impl HandlerRegistry {
             .collect()
     }
 
+    /// The version of the event type `type_name` the handlers registered here consume: every
+    /// handler of one type declares the same version (the registration refuses the others), so the
+    /// first one's. `None` when no handler here consumes the type, or its document cannot be built
+    /// (the start reports that).
+    pub fn event_version(&self, type_name: &str) -> Option<u32> {
+        self.consumers
+            .iter()
+            .find(|c| c.event_type == type_name)
+            .and_then(|c| c.document.as_ref().ok())
+            .map(|d| d.version)
+    }
+
     /// The consumers of every event handler registered here, in registration order.
     pub fn event_consumers(&self) -> Vec<EventConsumer> {
         self.consumers.clone()

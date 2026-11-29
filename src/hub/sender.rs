@@ -54,6 +54,7 @@ use crate::proto::{
 use crate::retry::{self, RetryPolicy};
 use crate::saga::{RawOutcome, classify_failure};
 use crate::types::{Command, Query, StreamingQuery, SubscriptionQuery};
+use crate::versions::{RequestVersions, is_reserved_version_header};
 
 use super::connection::{HubConnection, Inbound, StreamId};
 use super::dispatcher::Dispatcher;
@@ -131,7 +132,8 @@ pub(crate) fn chosen_timeout(
     set(per_call).or(set(default))
 }
 
-/// The request headers the library sets itself: [`SendOptions::headers`] may not carry them.
+/// The request headers the library sets itself: [`SendOptions::headers`] may not carry them. The
+/// two schema version headers ([`crate::versions`]) are reserved as well.
 const RESERVED_HEADERS: [&str; 5] = [
     "authorization",
     "traceparent",
@@ -140,14 +142,15 @@ const RESERVED_HEADERS: [&str; 5] = [
     "correlationid",
 ];
 
-/// Refuses a header the library sets itself (compared ignoring case) with `InvalidMessage`.
+/// Refuses a header the library sets itself (compared ignoring case) with `InvalidMessage`: the
+/// schema version headers `snodra-schema-version` and `snodra-response-schema-version` included,
+/// which are never silently overwritten.
 pub(crate) fn reject_reserved_headers(
     headers: &HashMap<String, String>,
 ) -> Result<(), MessagingError> {
-    match headers
-        .keys()
-        .find(|k| RESERVED_HEADERS.contains(&k.to_lowercase().as_str()))
-    {
+    match headers.keys().find(|k| {
+        RESERVED_HEADERS.contains(&k.to_lowercase().as_str()) || is_reserved_version_header(k)
+    }) {
         Some(name) => Err(MessagingError::InvalidMessage(format!(
             "Header '{name}' is set by the library and cannot be given in SendOptions.headers"
         ))),
@@ -174,9 +177,11 @@ pub struct SendOptions {
     pub retry: Option<RetryPolicy>,
     /// Extra request headers, delivered to the handler's `MessageContext.headers` (sent in
     /// `Request.headers`). The library's own headers (`authorization`, `traceparent`,
-    /// `tracestate`, `correlation-id`, `correlationId`; compared ignoring case) cannot be given
-    /// here: the send fails with `InvalidMessage` before anything is sent. The saga relay uses
-    /// it for `idempotency-key` and `saga-id`.
+    /// `tracestate`, `correlation-id`, `correlationId`, and the schema version headers
+    /// `snodra-schema-version` and `snodra-response-schema-version`; compared ignoring case) cannot
+    /// be given here: the send fails with `InvalidMessage` before anything is sent, and nothing is
+    /// overwritten silently. The library puts the two version headers on every request itself.
+    /// The saga relay uses it for `idempotency-key` and `saga-id`.
     pub headers: HashMap<String, String>,
 }
 
@@ -1025,10 +1030,12 @@ impl Sender {
         type_name: &str,
         payload: Vec<u8>,
         opts: SendOptions,
+        versions: RequestVersions,
     ) -> Result<Vec<u8>, MessagingError> {
         reject_reserved_headers(&opts.headers)?;
         let mut headers = self.headers(opts.authorization);
         headers.extend(opts.headers);
+        versions.set(&mut headers);
         let request = proto::Request {
             id: uuid::Uuid::new_v4().to_string(),
             kind: kind as i32,
@@ -1054,17 +1061,25 @@ impl Sender {
         command: &C,
         opts: SendOptions,
     ) -> Result<C::Reply, MessagingError> {
+        let versions = RequestVersions::of::<C, C::Reply>()?;
         if let Some(local) = self.local_for(RequestKind::Command, C::TYPE) {
             let payload = codec::encode(command)?;
             let reply = self
-                .local_request(&local, RequestKind::Command, C::TYPE, payload, opts)
+                .local_request(
+                    &local,
+                    RequestKind::Command,
+                    C::TYPE,
+                    payload,
+                    opts,
+                    versions,
+                )
                 .await?;
             return codec::decode_reply(&reply);
         }
         let started = Instant::now();
         let reply = match codec::encode(command) {
             Ok(payload) => {
-                self.request(RequestKind::Command, C::TYPE, payload, opts)
+                self.request(RequestKind::Command, C::TYPE, payload, opts, versions)
                     .await
             }
             Err(e) => Err(e),
@@ -1079,17 +1094,18 @@ impl Sender {
         query: &Q,
         opts: SendOptions,
     ) -> Result<Q::Reply, MessagingError> {
+        let versions = RequestVersions::of::<Q, Q::Reply>()?;
         if let Some(local) = self.local_for(RequestKind::Query, Q::TYPE) {
             let payload = codec::encode(query)?;
             let reply = self
-                .local_request(&local, RequestKind::Query, Q::TYPE, payload, opts)
+                .local_request(&local, RequestKind::Query, Q::TYPE, payload, opts, versions)
                 .await?;
             return codec::decode_reply(&reply);
         }
         let started = Instant::now();
         let reply = match codec::encode(query) {
             Ok(payload) => {
-                self.request(RequestKind::Query, Q::TYPE, payload, opts)
+                self.request(RequestKind::Query, Q::TYPE, payload, opts, versions)
                     .await
             }
             Err(e) => Err(e),
@@ -1217,10 +1233,12 @@ impl Sender {
         type_name: &str,
         payload: Vec<u8>,
         opts: SendOptions,
+        versions: RequestVersions,
     ) -> Result<Vec<u8>, MessagingError> {
         reject_reserved_headers(&opts.headers)?;
         let mut headers = self.headers(opts.authorization.clone());
         headers.extend(opts.headers.clone());
+        versions.set(&mut headers);
         self.request_with(kind, type_name, payload, opts, headers)
             .await
     }
@@ -1261,17 +1279,22 @@ impl Sender {
     /// current handler context do travel. `options.headers` are sent; `options.authorization` is
     /// ignored. **No retry**, whatever `Config.hub_retry` says and `options.retry` asks: the relay
     /// owns the backoff and the attempt limit, a retry here would multiply them.
+    ///
+    /// `versions` are the two schema version headers the saga recorded with the command: they go
+    /// on the request unchanged and are never given through `options.headers` (reserved).
     pub async fn send_raw(
         &self,
         type_name: &str,
         payload: Vec<u8>,
         options: SendOptions,
+        versions: RequestVersions,
     ) -> RawOutcome {
         if let Err(e) = reject_reserved_headers(&options.headers) {
             return classify_failure(&e);
         }
         let mut headers = self.headers_with(None, false);
         headers.extend(options.headers.clone());
+        versions.set(&mut headers);
         let options = SendOptions {
             retry: Some(RetryPolicy::NONE),
             authorization: None,
@@ -1383,7 +1406,8 @@ impl Sender {
         query: &Q,
         options: ScatterOptions,
     ) -> Result<ScatterResult<Q::Reply>, MessagingError> {
-        let call = Arc::new(self.scatter_call(Q::TYPE, codec::encode(query)?, &options));
+        let versions = RequestVersions::of::<Q, Q::Reply>()?;
+        let call = Arc::new(self.scatter_call(Q::TYPE, codec::encode(query)?, &options, versions));
         let chosen = chosen_timeout(options.timeout, self.default_timeout);
         let call = &call;
         self.retrying(
@@ -1414,8 +1438,10 @@ impl Sender {
         query: &Q,
         options: ScatterOptions,
     ) -> impl Stream<Item = Result<ScatterPart<Q::Reply>, MessagingError>> + Send + use<'a, Q> {
-        let call = codec::encode(query)
-            .map(|payload| Arc::new(self.scatter_call(Q::TYPE, payload, &options)));
+        let call = RequestVersions::of::<Q, Q::Reply>().and_then(|versions| {
+            codec::encode(query)
+                .map(|payload| Arc::new(self.scatter_call(Q::TYPE, payload, &options, versions)))
+        });
         let chosen = chosen_timeout(options.timeout, self.default_timeout);
         futures::stream::unfold(StreamState::Start(call), move |state| async move {
             match state {
@@ -1516,10 +1542,12 @@ impl Sender {
         query: &Q,
         options: StreamOptions,
     ) -> Result<BoxStream<'a, Result<Q::Item, MessagingError>>, MessagingError> {
+        let mut headers = sender.headers(None);
+        RequestVersions::of::<Q, Q::Item>()?.set(&mut headers);
         let call = Arc::new(StreamCall {
             type_name: Q::TYPE,
             payload: codec::encode(query)?,
-            headers: sender.headers(None),
+            headers,
             priority: sender.priority(Q::TYPE, options.priority),
             max_results: options.max_results,
             window: if options.initial_credit == 0 {
@@ -1613,10 +1641,12 @@ impl Sender {
         options: SubscriptionOptions,
     ) -> Result<Subscription<Q>, MessagingError> {
         let sender = SenderRef::Shared(Arc::clone(self));
+        let mut headers = self.headers(None);
+        RequestVersions::of::<Q, Q::Initial>()?.set(&mut headers);
         let call = Arc::new(StreamCall {
             type_name: Q::TYPE,
             payload: codec::encode(query)?,
-            headers: self.headers(None),
+            headers,
             priority: self.priority(Q::TYPE, options.priority),
             max_results: options.max_results,
             window: if options.initial_credit == 0 {
@@ -1794,11 +1824,14 @@ impl Sender {
         type_name: &'static str,
         payload: Vec<u8>,
         options: &ScatterOptions,
+        versions: RequestVersions,
     ) -> ScatterCall {
+        let mut headers = self.headers(None);
+        versions.set(&mut headers);
         ScatterCall {
             type_name,
             payload,
-            headers: self.headers(None),
+            headers,
             priority: self.priority(type_name, options.priority),
             max_results: options.max_results,
         }

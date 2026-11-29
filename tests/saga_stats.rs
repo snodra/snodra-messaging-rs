@@ -397,7 +397,12 @@ async fn adapter_calls_are_counted_by_handler_and_outcome() {
 
     for _ in 0..2 {
         sender
-            .send_raw("st.Print", br#"{"jobId":"j1"}"#.to_vec(), options())
+            .send_raw(
+                "st.Print",
+                br#"{"jobId":"j1"}"#.to_vec(),
+                options(),
+                snodra_messaging::versions::RequestVersions::default(),
+            )
             .await;
     }
 

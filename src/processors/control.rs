@@ -300,6 +300,15 @@ impl ProcessorControl {
             RetryResult::Blocked(head) => ("Blocked", head),
             RetryResult::NotRetriable => ("NotRetriable", String::new()),
             RetryResult::NotFound => ("NotFound", String::new()),
+            RetryResult::Skipped {
+                letter_version,
+                consumed_version,
+            } => (
+                "Skipped",
+                format!(
+                    "letter is version {letter_version}, the processor consumes version {consumed_version}"
+                ),
+            ),
         };
         Answer::Retry(proto::DeadLetterRetryOutcome {
             result: result.to_string(),

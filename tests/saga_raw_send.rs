@@ -154,7 +154,12 @@ async fn headers_reach_a_local_handler() {
                 correlation_id: "corr-9".into(),
                 ..Default::default()
             },
-            local.send_raw("t.Ping", PAYLOAD.to_vec(), with_headers()),
+            local.send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                with_headers(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
 
@@ -208,10 +213,20 @@ async fn a_reserved_header_is_refused() {
         );
         for outcome in [
             local
-                .send_raw("t.Ping", PAYLOAD.to_vec(), options.clone())
+                .send_raw(
+                    "t.Ping",
+                    PAYLOAD.to_vec(),
+                    options.clone(),
+                    snodra_messaging::versions::RequestVersions::default(),
+                )
                 .await,
             first
-                .send_raw("t.Nobody", PAYLOAD.to_vec(), options.clone())
+                .send_raw(
+                    "t.Nobody",
+                    PAYLOAD.to_vec(),
+                    options.clone(),
+                    snodra_messaging::versions::RequestVersions::default(),
+                )
                 .await,
         ] {
             assert!(
@@ -236,7 +251,12 @@ async fn a_command_this_instance_handles_is_delivered_locally_without_the_hub() 
     let first = LocalFirstSender::new(Arc::new(registry(&seen)), sender);
 
     let outcome = first
-        .send_raw("t.Ping", PAYLOAD.to_vec(), with_headers())
+        .send_raw(
+            "t.Ping",
+            PAYLOAD.to_vec(),
+            with_headers(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
 
     assert_eq!(outcome, RawOutcome::Success);
@@ -248,7 +268,12 @@ async fn a_command_this_instance_handles_is_delivered_locally_without_the_hub() 
 
     // A type it does not handle goes through the hub.
     let outcome = first
-        .send_raw("t.Elsewhere", b"{}".to_vec(), with_headers())
+        .send_raw(
+            "t.Elsewhere",
+            b"{}".to_vec(),
+            with_headers(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     assert_eq!(outcome, RawOutcome::Success);
     let requests = hub.requests().await;
@@ -271,7 +296,12 @@ async fn always_through_the_hub_a_command_this_instance_handles_goes_to_the_hub(
     let seen = seen();
     let first = LocalFirstSender::new(Arc::new(registry(&seen)), sender).always_through_hub(true);
     let outcome = first
-        .send_raw("t.Ping", PAYLOAD.to_vec(), with_headers())
+        .send_raw(
+            "t.Ping",
+            PAYLOAD.to_vec(),
+            with_headers(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     assert_eq!(outcome, RawOutcome::Success);
     assert!(seen.lock().unwrap().is_empty(), "not delivered locally");
@@ -290,7 +320,12 @@ async fn through_the_hub_no_handler_is_transient_locally_it_is_permanent() {
 
     // A rolling redeploy of the target service looks the same as a mistake: back off, retry.
     let through_hub = first
-        .send_raw("t.Nobody", PAYLOAD.to_vec(), SendOptions::default())
+        .send_raw(
+            "t.Nobody",
+            PAYLOAD.to_vec(),
+            SendOptions::default(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     let RawOutcome::Transient(message) = through_hub else {
         panic!("{through_hub:?}");
@@ -300,7 +335,12 @@ async fn through_the_hub_no_handler_is_transient_locally_it_is_permanent() {
     // The local sender has no hub to wait for.
     let local = LocalRawCommandSender::new(Arc::new(HandlerRegistry::new()));
     let outcome = local
-        .send_raw("t.Nobody", PAYLOAD.to_vec(), SendOptions::default())
+        .send_raw(
+            "t.Nobody",
+            PAYLOAD.to_vec(),
+            SendOptions::default(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     let RawOutcome::Permanent(FailureReason::NoHandler, message) = outcome else {
         panic!("{outcome:?}");
@@ -333,7 +373,12 @@ async fn the_relays_sends_carry_no_authorization() {
     let outcome = CURRENT
         .scope(
             user.clone(),
-            first.send_raw("t.Elsewhere", b"{}".to_vec(), with_headers()),
+            first.send_raw(
+                "t.Elsewhere",
+                b"{}".to_vec(),
+                with_headers(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
     assert_eq!(outcome, RawOutcome::Success);
@@ -352,7 +397,12 @@ async fn the_relays_sends_carry_no_authorization() {
     let outcome = CURRENT
         .scope(
             user,
-            first.send_raw("t.Ping", PAYLOAD.to_vec(), with_headers()),
+            first.send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                with_headers(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
     assert!(
@@ -370,7 +420,12 @@ async fn the_relays_sends_carry_no_authorization() {
                 authorization: Some("Bearer user-token".into()),
                 ..Default::default()
             },
-            open.send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default()),
+            open.send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                SendOptions::default(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
     {
@@ -388,7 +443,12 @@ async fn the_relays_sends_carry_no_authorization() {
     let outcome = CURRENT
         .scope(
             invalid.clone(),
-            first.send_raw("t.Elsewhere", b"{}".to_vec(), with_headers()),
+            first.send_raw(
+                "t.Elsewhere",
+                b"{}".to_vec(),
+                with_headers(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
     assert_eq!(outcome, RawOutcome::Success);
@@ -401,7 +461,12 @@ async fn the_relays_sends_carry_no_authorization() {
     CURRENT
         .scope(
             invalid,
-            open.send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default()),
+            open.send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                SendOptions::default(),
+                snodra_messaging::versions::RequestVersions::default(),
+            ),
         )
         .await;
     let (ctx, _) = &open_seen.lock().unwrap()[1];
@@ -443,10 +508,20 @@ async fn the_retry_policy_of_a_raw_send_is_none() {
     let first = LocalFirstSender::new(Arc::new(HandlerRegistry::new()), Arc::clone(&sender));
     for outcome in [
         first
-            .send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default())
+            .send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                SendOptions::default(),
+                snodra_messaging::versions::RequestVersions::default(),
+            )
             .await,
         sender
-            .send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default())
+            .send_raw(
+                "t.Ping",
+                PAYLOAD.to_vec(),
+                SendOptions::default(),
+                snodra_messaging::versions::RequestVersions::default(),
+            )
             .await,
     ] {
         assert!(matches!(outcome, RawOutcome::Transient(_)), "{outcome:?}");
@@ -552,7 +627,12 @@ async fn a_local_handler_that_fails_or_cannot_read_the_payload_is_a_permanent_fa
     let local = LocalRawCommandSender::new(Arc::new(failing));
     // A handler's own error is a failure of the handler, whatever variant it chose.
     let outcome = local
-        .send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default())
+        .send_raw(
+            "t.Ping",
+            PAYLOAD.to_vec(),
+            SendOptions::default(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     let RawOutcome::Permanent(FailureReason::Failed, message) = outcome else {
         panic!("{outcome:?}");
@@ -562,7 +642,12 @@ async fn a_local_handler_that_fails_or_cannot_read_the_payload_is_a_permanent_fa
     let seen = seen();
     let local = LocalRawCommandSender::new(Arc::new(registry(&seen)));
     let outcome = local
-        .send_raw("t.Ping", b"not json".to_vec(), SendOptions::default())
+        .send_raw(
+            "t.Ping",
+            b"not json".to_vec(),
+            SendOptions::default(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     assert!(
         matches!(outcome, RawOutcome::Permanent(FailureReason::Invalid, _)),
@@ -572,7 +657,12 @@ async fn a_local_handler_that_fails_or_cannot_read_the_payload_is_a_permanent_fa
     let mut panicking = HandlerRegistry::new();
     panicking.command::<Ping, _, _>(|_, _| async { panic!("boom") });
     let outcome = LocalRawCommandSender::new(Arc::new(panicking))
-        .send_raw("t.Ping", PAYLOAD.to_vec(), SendOptions::default())
+        .send_raw(
+            "t.Ping",
+            PAYLOAD.to_vec(),
+            SendOptions::default(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
         .await;
     assert!(
         matches!(outcome, RawOutcome::Permanent(FailureReason::Failed, _)),

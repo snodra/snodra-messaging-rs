@@ -30,6 +30,7 @@ pub mod store;
 pub mod testing;
 pub mod time;
 pub mod types;
+pub mod versions;
 
 pub use app::{SnodraMessaging, SnodraMessagingBuilder};
 pub use config::Config;

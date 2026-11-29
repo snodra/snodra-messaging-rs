@@ -972,13 +972,16 @@ impl SnodraMessagingBuilder {
             None => Arc::new(NoSagas),
         };
         // The named event processors' dispatchers: their own handlers and marker
-        // family, no sagas.
+        // family, no sagas. One table of the skipped event versions per instance, shared by every
+        // dispatcher: its bound is the instance's.
+        let skipped = Arc::new(crate::events::SkippedVersions::new());
         let named: Vec<(String, Arc<LocalEventDispatcher>)> = named_registries
             .into_iter()
             .map(|(name, handlers)| {
                 let dispatcher =
                     LocalEventDispatcher::new(store.clone(), Arc::new(handlers), Arc::new(NoSagas))
-                        .with_marker_prefix(marker_prefix(&name));
+                        .with_marker_prefix(marker_prefix(&name))
+                        .with_skipped(Arc::clone(&skipped));
                 (name, Arc::new(dispatcher))
             })
             .collect();
@@ -987,6 +990,7 @@ impl SnodraMessagingBuilder {
         // the sagas). Outside the consumer it also runs every named processor's handlers.
         let local = Arc::new(
             LocalEventDispatcher::new(store.clone(), Arc::clone(&registry), stage)
+                .with_skipped(Arc::clone(&skipped))
                 .with_fan_out(named.iter().map(|(_, d)| Arc::clone(d)).collect()),
         );
         let ingress = ExternalEventIngress::new(Arc::clone(&local), store.clone(), clock.clone());

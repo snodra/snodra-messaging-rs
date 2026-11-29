@@ -9,12 +9,13 @@ pub mod dispatch;
 pub(crate) mod outbox;
 mod publisher;
 mod resubscribe;
+pub mod skipped;
 
 pub(crate) use consumer::check_dead_letter_mode;
 pub(crate) use consumer::message_context;
 pub use consumer::{
     ConsumerControl, DLT_HEADERS, EventConsumer, ProcessorSettings, RecordDisposition, classify,
-    classify_with,
+    classify_versioned, classify_with,
 };
 pub use dispatch::{LocalEventDispatcher, NoSagas, SagaStage};
 pub use outbox::{EventBus, new_outbox_entry};
@@ -24,6 +25,7 @@ pub(crate) use publisher::outgoing_event;
 pub use publisher::{OUTBOX_SEND_TIMEOUT, OutboxPublisher, OutboxPublisherSettings};
 pub(crate) use resubscribe::{Ended, Resubscribing, keep_subscribed};
 pub use resubscribe::{RESUBSCRIBE_MAX, RESUBSCRIBE_MIN};
+pub use skipped::{MAX_SKIPPED_KEYS, SkipLog, SkippedVersions};
 
 /// The source a service's events go to unless `SNODRA_EVENTS_SOURCE` names another (on Kafka,
 /// the topic).

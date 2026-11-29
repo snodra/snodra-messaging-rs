@@ -11,6 +11,7 @@ use crate::event_store::headers;
 use crate::store::{OutboxEntry, OutboxStore, Tx};
 use crate::time::now_ms;
 use crate::types::Event;
+use crate::versions::PAYLOAD_VERSION_HEADER;
 
 /// What publishing without a store fails with.
 pub(crate) const PUBLISH_NEEDS_STORE: &str = "publishing an event needs a message store: add .store(...) (store::memory::MemoryStore runs the in-memory one, not durable: tests and local runs)";
@@ -26,7 +27,10 @@ pub fn new_outbox_entry<E: Event>(
 ) -> Result<OutboxEntry, MessagingError> {
     let json = serde_json::to_value(event)?;
     check_payload(E::TYPE, &json)?;
+    crate::schema::check_version(E::TYPE, E::VERSION)?;
     let mut hdrs = HashMap::new();
+    // The version of the event type, always explicit, also for 1.
+    hdrs.insert(PAYLOAD_VERSION_HEADER.to_string(), E::VERSION.to_string());
     hdrs.insert(
         headers::CORRELATION_ID.to_string(),
         ctx.map(|c| c.correlation_id.clone())
@@ -295,16 +299,22 @@ impl EventBus {
     /// The outbox entry of an event known only by its wire type name and its JSON payload text
     /// (what the saga relay holds for an `EVENT` entry of `saga_dispatch`): the headers carry
     /// `correlation_id` and no user, as an event published outside any handler. A payload that is
-    /// not JSON or not a JSON object is `InvalidMessage`.
+    /// not JSON or not a JSON object is `InvalidMessage`. `schema_version` is the version of the
+    /// event type the saga recorded, written as `snodra-schema-version`.
     pub fn raw_entry(
         &self,
         type_name: &str,
         key: Option<&str>,
         payload_json: &str,
         correlation_id: &str,
+        schema_version: u32,
     ) -> Result<OutboxEntry, MessagingError> {
         check_payload_text(type_name, payload_json.as_bytes())?;
         let mut hdrs = HashMap::new();
+        hdrs.insert(
+            PAYLOAD_VERSION_HEADER.to_string(),
+            schema_version.to_string(),
+        );
         hdrs.insert(
             headers::CORRELATION_ID.to_string(),
             correlation_id.to_string(),

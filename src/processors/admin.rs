@@ -12,6 +12,7 @@ use crate::events::{LocalEventDispatcher, message_context};
 use crate::store::{
     DeadLetter, DeadLetterError, DeadLetterReason, DeadLetterStore, DeadLetterSummary,
 };
+use crate::versions::header_version;
 
 /// The default `limit` of [`DeadLetters::list`].
 pub const DEFAULT_LIST_LIMIT: usize = 100;
@@ -32,6 +33,13 @@ pub enum RetryResult {
     NotRetriable,
     /// No such letter (or it was removed while the retry ran).
     NotFound,
+    /// The letter's record names another version of its type than its processor consumes: it was
+    /// deleted without running a handler, as the consumer skips such a record. The versions are
+    /// the letter's and the processor's.
+    Skipped {
+        letter_version: u32,
+        consumed_version: u32,
+    },
 }
 
 /// What one [`DeadLetters::retry_all`] did.
@@ -153,6 +161,34 @@ impl DeadLetters {
         {
             return Ok(RetryResult::Blocked(head));
         }
+        // The version rule of the consumer: a letter of another version than the one the processor
+        // consumes for its type is not handled. It is deleted and the result is `Skipped`; a header
+        // that is not a version can only be discarded.
+        if let Some(consumed) = dispatcher.registered_version(&type_name) {
+            let Some(version) = header_version(
+                letter
+                    .headers
+                    .get(crate::event_store::headers::SCHEMA_VERSION)
+                    .map(String::as_str),
+            ) else {
+                return Ok(RetryResult::NotRetriable);
+            };
+            if version != consumed {
+                self.store()?.delete(&letter.id).await?;
+                dispatcher.skip_version(
+                    &letter.processor,
+                    &type_name,
+                    &letter.dedupe_id(),
+                    version,
+                    consumed,
+                );
+                tracing::info!(letter = %letter.id, processor = %letter.processor, r#type = %type_name, version, consumes = consumed, "a dead letter's event is another version of its type than the processor consumes; deleted the letter");
+                return Ok(RetryResult::Skipped {
+                    letter_version: version,
+                    consumed_version: consumed,
+                });
+            }
+        }
         if !dispatcher.has_stage_one(&type_name) {
             let message = format!(
                 "no handler for {type_name} in processor {}",
@@ -267,7 +303,9 @@ impl DeadLetters {
                 let rest = total - done as u64 - 1;
                 match self.retry_summary(letter).await? {
                     RetryResult::Retried | RetryResult::Duplicate => result.retried += 1,
-                    RetryResult::NotFound | RetryResult::NotRetriable => result.skipped += 1,
+                    RetryResult::NotFound
+                    | RetryResult::NotRetriable
+                    | RetryResult::Skipped { .. } => result.skipped += 1,
                     RetryResult::Failed(_) => {
                         result.failed += 1;
                         result.blocked += rest;
@@ -283,7 +321,9 @@ impl DeadLetters {
         for letter in &keyless {
             match self.retry_summary(letter).await? {
                 RetryResult::Retried | RetryResult::Duplicate => result.retried += 1,
-                RetryResult::NotFound | RetryResult::NotRetriable => result.skipped += 1,
+                RetryResult::NotFound | RetryResult::NotRetriable | RetryResult::Skipped { .. } => {
+                    result.skipped += 1
+                }
                 RetryResult::Failed(_) => result.failed += 1,
                 RetryResult::Blocked(_) => result.blocked += 1,
             }

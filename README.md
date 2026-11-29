@@ -65,6 +65,11 @@ A message type has a version (1 by default) and a JSON Schema, derived from its 
 describe (recursive, an enum with data, a duration) is refused with an error that names the type and the
 field.
 
+Every request carries its version and the response version it expects (`snodra-schema-version` and
+`snodra-response-schema-version`), and every published event carries `snodra-schema-version`. A consumer
+skips and acknowledges a record of another version of an event type than the one it consumes (never retried,
+never a dead letter), so a service consumes one version of an event type at a time.
+
 ## A handler
 
 ```rust
