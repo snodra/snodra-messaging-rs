@@ -37,6 +37,10 @@ dep=$(awk '/^\[/ { p = ($0 == "[workspace.dependencies]") } p && /^snodra-messag
 [ "$dep" = 'snodra-messaging = { path = ".", version = "9.8.7" }' ] && echo "ok   the core dependency" \
   || fail "the core dependency: $dep"
 
+dep=$(awk '/^\[/ { p = ($0 == "[workspace.dependencies]") } p && /^snodra-messaging-macros = / { print; exit }' Cargo.toml)
+[ "$dep" = 'snodra-messaging-macros = { path = "crates/snodra-messaging-macros", version = "9.8.7" }' ] \
+  && echo "ok   the derive crate dependency" || fail "the derive crate dependency: $dep"
+
 # Every published crate inherits the workspace version, so no crate manifest carries its own.
 for m in Cargo.toml crates/*/Cargo.toml; do
   pkg=$(awk '/^\[/ { p = ($0 == "[package]") } p && /^version/ { print; exit }' "$m")
@@ -62,10 +66,10 @@ done
 n=$(grep -cE '^snodra-messaging[a-z-]* *= "9\.8"' README.md)
 [ "$n" -ge 1 ] && echo "ok   README.md install lines" || fail "README.md install lines"
 
-# Only those lines change: two in Cargo.toml, one per published crate in Cargo.lock, the README's
+# Only those lines change: three in Cargo.toml, one per published crate in Cargo.lock, the README's
 # install lines, none in the crate manifests.
 changed() { diff "$root/$1" "$1" | grep -c '^>'; }
-[ "$(changed Cargo.toml)" -eq 2 ] && echo "ok   two lines in Cargo.toml" || fail "$(changed Cargo.toml) lines changed in Cargo.toml"
+[ "$(changed Cargo.toml)" -eq 3 ] && echo "ok   three lines in Cargo.toml" || fail "$(changed Cargo.toml) lines changed in Cargo.toml"
 [ "$(changed Cargo.lock)" -eq "$ncrates" ] && echo "ok   $ncrates lines in Cargo.lock" || fail "$(changed Cargo.lock) lines changed in Cargo.lock"
 readme=$(grep -cE '^snodra-messaging[a-z-]* *= "[0-9]+\.[0-9]+"' "$root/README.md")
 [ "$(changed README.md)" -eq "$readme" ] && echo "ok   $readme lines in README.md" || fail "$(changed README.md) lines changed in README.md"

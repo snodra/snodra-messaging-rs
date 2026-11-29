@@ -23,7 +23,7 @@ minor=${version%.*}
 
 # rewrite FILE AWK-PROGRAM [NAME]: the program sets done=1 when it replaced the version.
 rewrite() {
-  if awk -v v="$version" -v minor="$minor" -v core="$core" -v name="${3:-}" \
+  if awk -v v="$version" -v minor="$minor" -v core="${3:-$core}" -v name="${3:-}" \
     "$2"' END { exit !done }' "$1" >"$1.tmp"; then
     mv "$1.tmp" "$1"
   else
@@ -39,11 +39,14 @@ rewrite Cargo.toml '
   ws && !done && /^version = "/ { $0 = "version = \"" v "\""; done = 1 }
   { print }'
 
-# The add-ons depend on the core through the workspace dependency, at the same version.
-rewrite Cargo.toml '
+# The add-ons depend on the core through the workspace dependency, and the core on the derive crate
+# the same way, at the same version.
+for dep in "$core" "$core-macros"; do
+  rewrite Cargo.toml '
   /^\[/ { deps = ($0 == "[workspace.dependencies]") }
   deps && !done && index($0, core " = {") == 1 && sub(/version = "[^"]*"/, "version = \"" v "\"") { done = 1 }
-  { print }'
+  { print }' "$dep"
+done
 
 # The lock file entry of every published crate (the release publishes with --locked).
 crates=$core
