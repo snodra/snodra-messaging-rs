@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"payload":{"type":"boolean"},"position":{"type":"string"},"segment":{"type":"string"},"source":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["position","segment"],"title":"snodra.events.Get","type":"object"}

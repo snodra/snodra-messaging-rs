@@ -4,10 +4,13 @@
 //! The derive reads the serde attributes the way `serde_json` writes a value, so the properties of
 //! the schema are the keys of the JSON: `rename`, `rename_all`, `default`, `skip`,
 //! `skip_serializing`, `skip_serializing_if`, `flatten` (of a struct), `transparent`, and
-//! `with = "…bytes_base64"` for bytes. A field the schema cannot follow (`with`, `serialize_with`, a
+//! `with = "snodra_messaging::schema::bytes_base64"` for bytes (that exact path only). A field the schema cannot follow (`with`, `serialize_with`, a
 //! foreign type) is described as the type serde writes with `#[message_schema(as = Type)]`. A shape or an attribute the schema cannot describe does not
 //! stop the build: the type is *refused when its schema is asked for*, at registration, with an
 //! error that names the type, the field and the checked-in schema that describes it instead.
+//!
+//! The output names the core crate as `snodra_messaging`: a dependent crate uses it under that
+//! name (a renamed dependency is not supported).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -113,6 +116,8 @@ fn parse_attrs(attrs: &[Attribute]) -> syn::Result<Attrs> {
                     out.default = true;
                 }
                 "skip_deserializing" => out.default = true,
+                // Only a variant that is read, never written, so the written names stay as they are.
+                "other" => {}
                 "transparent" => out.transparent = true,
                 "skip" | "skip_serializing" => out.skipped = true,
                 "skip_serializing_if" => {
@@ -122,7 +127,7 @@ fn parse_attrs(attrs: &[Attribute]) -> syn::Result<Attrs> {
                 "flatten" => out.flatten = true,
                 "with" => {
                     let path: LitStr = meta.value()?.parse()?;
-                    if path.value().rsplit("::").next() == Some("bytes_base64") {
+                    if is_bytes_base64(&path.value()) {
                         out.base64 = true;
                     } else {
                         out.unsupported.push(format!("with = {:?}", path.value()));
@@ -155,6 +160,14 @@ fn parse_attrs(attrs: &[Attribute]) -> syn::Result<Attrs> {
         })?;
     }
     Ok(out)
+}
+
+/// The helper's full path; inside the core crate itself, the crate-local one.
+fn is_bytes_base64(path: &str) -> bool {
+    let path = path.trim_start_matches("::");
+    path == "snodra_messaging::schema::bytes_base64"
+        || (path == "crate::schema::bytes_base64"
+            && std::env::var("CARGO_PKG_NAME").is_ok_and(|n| n == "snodra-messaging"))
 }
 
 fn unraw(ident: &syn::Ident) -> String {

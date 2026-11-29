@@ -39,6 +39,9 @@
 //! has no bytes. Annotate a field with `#[serde(with = "snodra_messaging::schema::bytes_base64")]`
 //! to write it as base64 text, which is then described as such.
 //!
+//! The derive's output names this crate as `snodra_messaging`, so a dependent crate uses it under
+//! that name (a renamed dependency is not supported).
+//!
 //! The derive needs the types of its fields to implement [`MessageSchema`] too; a type this crate
 //! has no implementation for (a foreign type) is described by implementing the trait by hand, or
 //! the whole message by a checked-in schema.
@@ -77,8 +80,12 @@ pub trait MessageSchema: 'static {
     /// Describes the type under the context's current position; see [`SchemaContext`].
     fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal>;
 
-    /// The message type name, version and override of the type when it implements
-    /// [`MessageType`]; the derive fills it in (`None` for a generic type).
+    /// The identity of the type when it implements [`MessageType`]: its name, version and
+    /// checked-in schemas. The derive fills it in; **a hand-written impl on a message type must
+    /// implement it** (`Some(schema::message_type_info::<Self>())`), or the type is taken for a
+    /// plain one when it is a reply, an item, an initial or an update type: its document would be
+    /// titled `<request type>.Response` at version 1 instead of carrying its own name and
+    /// version. `Option<T>`, `Box<T>`, `Arc<T>` and `Rc<T>` forward it to `T`.
     fn named() -> Option<MessageTypeInfo> {
         None
     }
@@ -95,6 +102,26 @@ pub struct MessageTypeInfo {
     pub response_schema_override: Option<&'static str>,
 }
 
+/// The identity of the message type `T`: its name, version and checked-in schemas, for a
+/// hand-written [`MessageSchema::named`] on a message type.
+///
+/// ```ignore
+/// impl MessageSchema for Reply {
+///     fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> { /* … */ }
+///     fn named() -> Option<MessageTypeInfo> {
+///         Some(schema::message_type_info::<Self>())
+///     }
+/// }
+/// ```
+pub fn message_type_info<T: MessageType>() -> MessageTypeInfo {
+    MessageTypeInfo {
+        name: T::TYPE,
+        version: T::VERSION,
+        schema_override: T::SCHEMA_OVERRIDE,
+        response_schema_override: T::RESPONSE_SCHEMA_OVERRIDE,
+    }
+}
+
 /// Why a type cannot be described: the dotted path of the field (empty for the message type
 /// itself) and the reason. [`Refusal::into_error`] makes the error a registration reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +136,7 @@ pub struct Described {
     schema: Value,
     nullable: bool,
     any: bool,
+    handwritten: bool,
     props: Option<Vec<Prop>>,
 }
 
@@ -122,8 +150,14 @@ struct Prop {
 impl Described {
     /// A hand-written description: `schema` is the schema of the type's non-null value, nested
     /// (no `$schema`, no `title`). For a type the derive cannot follow, in an `impl MessageSchema`.
+    ///
+    /// The schema is outside the generated subset, so a contract document that contains it is
+    /// reported as an override (`schema_override = true`): it was written by hand, not derived.
     pub fn from_schema(schema: Value) -> Self {
-        Self::new(schema)
+        Self {
+            handwritten: true,
+            ..Self::new(schema)
+        }
     }
 
     fn new(schema: Value) -> Self {
@@ -131,6 +165,7 @@ impl Described {
             schema,
             nullable: false,
             any: false,
+            handwritten: false,
             props: None,
         }
     }
@@ -152,6 +187,8 @@ pub struct SchemaContext {
     stack: Vec<TypeId>,
     level: usize,
     top: bool,
+    handwritten: bool,
+    option_parent: bool,
 }
 
 impl SchemaContext {
@@ -161,6 +198,8 @@ impl SchemaContext {
             stack: Vec::new(),
             level,
             top: true,
+            handwritten: false,
+            option_parent: false,
         }
     }
 
@@ -184,6 +223,7 @@ impl SchemaContext {
                 std::any::type_name::<T>()
             )));
         }
+        self.option_parent = false;
         self.stack.push(id);
         let described = f(self);
         self.stack.pop();
@@ -197,19 +237,24 @@ impl SchemaContext {
     }
 
     /// Describes something `delta` levels deeper than the current position.
-    fn nested<R>(
+    fn nested(
         &mut self,
         delta: usize,
-        f: impl FnOnce(&mut SchemaContext) -> Result<R, Refusal>,
-    ) -> Result<R, Refusal> {
+        f: impl FnOnce(&mut SchemaContext) -> Result<Described, Refusal>,
+    ) -> Result<Described, Refusal> {
         if self.level + delta > MAX_SCHEMA_DEPTH {
             return Err(self.too_deep(format!("is more than {MAX_SCHEMA_DEPTH} levels deep")));
         }
         let top = std::mem::replace(&mut self.top, false);
+        let option_parent = std::mem::replace(&mut self.option_parent, false);
         self.level += delta;
         let result = f(self);
         self.level -= delta;
         self.top = top;
+        self.option_parent = option_parent;
+        if let Ok(d) = &result {
+            self.handwritten |= d.handwritten;
+        }
         result
     }
 
@@ -288,11 +333,22 @@ impl ObjectBuilder {
     where
         F: FnOnce(&mut SchemaContext) -> Result<Described, Refusal>,
     {
+        cx.path.push(source.to_string());
+        let result = self.flatten_props(cx, f);
+        cx.path.pop();
+        result
+    }
+
+    fn flatten_props<F>(&mut self, cx: &mut SchemaContext, f: F) -> Result<(), Refusal>
+    where
+        F: FnOnce(&mut SchemaContext) -> Result<Described, Refusal>,
+    {
         let described = f(cx)?;
+        cx.handwritten |= described.handwritten;
         let Some(props) = described.props else {
-            return Err(cx.refuse(format!(
-                "is flattened (`#[serde(flatten)]` on '{source}'), which the schema supports for structs only"
-            )));
+            return Err(cx.refuse(
+                "is flattened (`#[serde(flatten)]`), which the schema supports for structs only",
+            ));
         };
         for mut prop in props {
             prop.required &= !described.nullable;
@@ -398,12 +454,7 @@ pub mod __private {
 
     impl<T: MessageType> ViaMessageType for Probe<T> {
         fn info(&self) -> Option<MessageTypeInfo> {
-            Some(MessageTypeInfo {
-                name: T::TYPE,
-                version: T::VERSION,
-                schema_override: T::SCHEMA_OVERRIDE,
-                response_schema_override: T::RESPONSE_SCHEMA_OVERRIDE,
-            })
+            Some(super::message_type_info::<T>())
         }
     }
 
@@ -491,14 +542,22 @@ impl MessageSchema for () {
 impl<T: MessageSchema> MessageSchema for Option<T> {
     fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> {
         // Nested, the wrapped schema sits in the `anyOf` array: two levels down. At the top of a
-        // document the nullability is dropped, so the wrapped schema keeps the document's position.
-        let mut d = if cx.top {
+        // document the nullability is dropped, so the wrapped schema keeps the document's position;
+        // an `Option` directly inside another is the same single `anyOf`, counted once.
+        let mut d = if cx.top || std::mem::take(&mut cx.option_parent) {
             T::describe(cx)?
         } else {
-            cx.nested(2, T::describe)?
+            cx.nested(2, |cx| {
+                cx.option_parent = true;
+                T::describe(cx)
+            })?
         };
         d.nullable = true;
         Ok(d)
+    }
+
+    fn named() -> Option<MessageTypeInfo> {
+        T::named()
     }
 }
 
@@ -507,6 +566,10 @@ macro_rules! pointer {
         impl<T: MessageSchema + ?Sized> MessageSchema for $p<T> {
             fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> {
                 T::describe(cx)
+            }
+
+            fn named() -> Option<MessageTypeInfo> {
+                T::named()
             }
         }
     )+};
@@ -582,6 +645,13 @@ fn map<K: 'static>(
     ))
 }
 
+/// A JSON object of any content: `{"type":"object","additionalProperties":{}}`.
+impl MessageSchema for Map<String, Value> {
+    fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> {
+        map::<String>(cx, Value::describe)
+    }
+}
+
 impl<K: 'static, V: MessageSchema, S: 'static> MessageSchema for HashMap<K, V, S> {
     fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> {
         map::<K>(cx, V::describe)
@@ -596,8 +666,9 @@ impl<K: 'static, V: MessageSchema> MessageSchema for BTreeMap<K, V> {
 
 // ---- the documents -------------------------------------------------------------------------
 
-/// One side of a contract: the version, the schema exactly as it is sent, and whether it is a
-/// checked-in one.
+/// One side of a contract: the version, the schema exactly as it is sent, and whether it is an
+/// override: a checked-in schema, or a generated one that contains a hand-written description
+/// ([`Described::from_schema`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     pub version: u32,
@@ -654,16 +725,19 @@ fn envelope(title: &str, described: Described) -> String {
     canonical(&Value::Object(doc).to_string()).expect("a generated document is valid JSON")
 }
 
+/// The generated document, and whether it contains a hand-written description
+/// ([`Described::from_schema`]), which is reported as an override.
 fn generate(
     title: &str,
     hint: &str,
     describe: impl FnOnce(&mut SchemaContext) -> Result<Described, Refusal>,
-) -> Result<String, MessagingError> {
+) -> Result<(String, bool), MessagingError> {
     let mut cx = SchemaContext::new(1);
     let described = describe(&mut cx).map_err(|r| r.into_error(title, hint))?;
+    let handwritten = cx.handwritten || described.handwritten;
     let schema = envelope(title, described);
     check_limits(title, schema.as_bytes(), "The JSON Schema")?;
-    Ok(schema)
+    Ok((schema, handwritten))
 }
 
 fn checked_override(
@@ -685,11 +759,12 @@ pub fn payload<T: MessageType + MessageSchema>() -> Result<Document, MessagingEr
     if let Some(text) = T::SCHEMA_OVERRIDE {
         return checked_override(T::TYPE, text, T::VERSION);
     }
-    let schema = generate(T::TYPE, &override_hint(T::TYPE, T::VERSION), T::describe)?;
+    let (schema, handwritten) =
+        generate(T::TYPE, &override_hint(T::TYPE, T::VERSION), T::describe)?;
     Ok(Document {
         version: T::VERSION,
         schema,
-        schema_override: false,
+        schema_override: handwritten,
     })
 }
 
@@ -732,10 +807,18 @@ fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError>
                     named.name
                 )));
             }
+            if named.response_schema_override.is_some() {
+                return Err(MessagingError::InvalidContract(format!(
+                    "The message type '{}' has a response_schema, but it is the reply (or item) type of '{}': a response_schema describes the response of a request, so it is unused here. Move it to the `message_type!` of the request, or describe '{}' with `schema = include_str!(…)`",
+                    named.name,
+                    R::TYPE,
+                    named.name
+                )));
+            }
             if let Some(text) = named.schema_override {
                 return checked_override(named.name, text, named.version);
             }
-            let schema = generate(
+            let (schema, handwritten) = generate(
                 named.name,
                 &override_hint(named.name, named.version),
                 T::describe,
@@ -743,18 +826,18 @@ fn reply<R: MessageType, T: MessageSchema>() -> Result<Document, MessagingError>
             Ok(Document {
                 version: named.version,
                 schema,
-                schema_override: false,
+                schema_override: handwritten,
             })
         }
         None => {
             if let Some(text) = R::RESPONSE_SCHEMA_OVERRIDE {
                 return checked_override(&title, text, 1);
             }
-            let schema = generate(&title, &response_hint(R::TYPE, 1), T::describe)?;
+            let (schema, handwritten) = generate(&title, &response_hint(R::TYPE, 1), T::describe)?;
             Ok(Document {
                 version: 1,
                 schema,
-                schema_override: false,
+                schema_override: handwritten,
             })
         }
     }
@@ -779,6 +862,14 @@ pub fn subscription_response<Q: SubscriptionQuery>() -> Result<Document, Messagi
                     Q::TYPE
                 )));
             }
+            if named.response_schema_override.is_some() {
+                return Err(MessagingError::InvalidContract(format!(
+                    "The {side} type '{}' of the subscription '{}' has a response_schema, but a response_schema describes the response of a request, so it is unused on a type nested in another's response. Move it to the `message_type!` of '{}'",
+                    named.name,
+                    Q::TYPE,
+                    Q::TYPE
+                )));
+            }
         }
     }
     let version = initial.map_or(1, |n| n.version);
@@ -786,7 +877,7 @@ pub fn subscription_response<Q: SubscriptionQuery>() -> Result<Document, Messagi
         return checked_override(&title, text, version);
     }
     let hint = response_hint(Q::TYPE, version);
-    let schema = generate(&title, &hint, |cx| {
+    let (schema, handwritten) = generate(&title, &hint, |cx| {
         let mut defs = Map::new();
         type Describe = fn(&mut SchemaContext) -> Result<Described, Refusal>;
         for (name, describe) in [
@@ -806,7 +897,7 @@ pub fn subscription_response<Q: SubscriptionQuery>() -> Result<Document, Messagi
     Ok(Document {
         version,
         schema,
-        schema_override: false,
+        schema_override: handwritten,
     })
 }
 
@@ -820,6 +911,9 @@ fn describe_at(
     cx.top = true;
     let result = describe(cx);
     cx.level = saved;
+    if let Ok(d) = &result {
+        cx.handwritten |= d.handwritten;
+    }
     result
 }
 

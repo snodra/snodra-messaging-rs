@@ -1362,3 +1362,419 @@ fn canonical_sorts_keys_keeps_numbers_and_rejects_bad_json() {
     assert!(canonical("").is_err());
     assert!(canonical("{\"a\":01}").is_err());
 }
+
+// ---- review round 1 -------------------------------------------------------------------------
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct Named {
+    n: u8,
+}
+message_type!(Named, "t.Named", version = 5);
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct NamedOver {
+    n: u8,
+}
+message_type!(
+    NamedOver,
+    "t.NamedOver",
+    version = 6,
+    schema = r#"{"title":"t.NamedOver"}"#
+);
+
+macro_rules! wrapped_reply {
+    ($req:ident, $wire:literal, $reply:ty) => {
+        #[derive(Serialize, Deserialize, MessageSchema)]
+        struct $req {}
+        message_type!($req, $wire);
+        impl Query for $req {
+            type Reply = $reply;
+        }
+    };
+}
+
+wrapped_reply!(AskOption, "w.Option", Option<Named>);
+wrapped_reply!(AskBox, "w.Box", Box<Named>);
+wrapped_reply!(AskNested, "w.Nested", Option<Box<Option<Named>>>);
+wrapped_reply!(AskOptionOver, "w.OptionOver", Option<NamedOver>);
+wrapped_reply!(AskBoxOver, "w.BoxOver", Box<NamedOver>);
+
+#[test]
+fn wrapped_replies_keep_their_message_identity() {
+    let want = json!({"$schema":DIALECT,"title":"t.Named","type":"object",
+                      "properties":{"n":{"type":"integer"}},"required":["n"]});
+    for d in [
+        schema::query_response::<AskOption>().unwrap(),
+        schema::query_response::<AskBox>().unwrap(),
+        schema::query_response::<AskNested>().unwrap(),
+    ] {
+        assert_eq!((d.version, d.schema_override), (5, false));
+        same(&d, want.clone());
+    }
+    for d in [
+        schema::query_response::<AskOptionOver>().unwrap(),
+        schema::query_response::<AskBoxOver>().unwrap(),
+    ] {
+        assert_eq!((d.version, d.schema_override), (6, true));
+        assert_eq!(d.schema, r#"{"title":"t.NamedOver"}"#);
+    }
+}
+
+/// `Arc` and `Rc` cannot be reply types (serde needs its `rc` feature, and `Rc` is not `Send`), but
+/// a hand-written message that holds one forwards the identity the same way.
+#[test]
+fn arc_and_rc_forward_the_identity_of_what_they_hold() {
+    let info = <Named as MessageSchema>::named().unwrap();
+    assert_eq!(info.name, "t.Named");
+    for forwarded in [
+        <Arc<Named> as MessageSchema>::named(),
+        <Rc<Named> as MessageSchema>::named(),
+        <Option<Arc<Named>> as MessageSchema>::named(),
+        <Box<Rc<Named>> as MessageSchema>::named(),
+    ] {
+        assert_eq!(forwarded, Some(info));
+    }
+    assert_eq!(<Arc<Plain> as MessageSchema>::named(), None);
+    assert_eq!(<Option<Vec<Named>> as MessageSchema>::named(), None);
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct ExportBox {}
+message_type!(ExportBox, "w.ExportBox");
+impl StreamingQuery for ExportBox {
+    type Item = Box<Named>;
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct ExportOption {}
+message_type!(ExportOption, "w.ExportOption");
+impl StreamingQuery for ExportOption {
+    type Item = Option<NamedOver>;
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct WatchOption {}
+message_type!(WatchOption, "w.WatchOption");
+impl SubscriptionQuery for WatchOption {
+    type Initial = Option<Named>;
+    type Update = Box<Update>;
+}
+
+#[test]
+fn wrapped_items_and_initials_keep_their_identity() {
+    let d = schema::streaming_response::<ExportBox>().unwrap();
+    assert_eq!((d.version, d.schema_override), (5, false));
+    assert!(d.schema.contains(r#""title":"t.Named""#), "{}", d.schema);
+    let d = schema::streaming_response::<ExportOption>().unwrap();
+    assert_eq!((d.version, d.schema_override), (6, true));
+    // the initial's version, though it is an Option
+    let d = schema::subscription_response::<WatchOption>().unwrap();
+    assert_eq!((d.version, d.schema_override), (5, false));
+    assert!(
+        d.schema.contains(r#""title":"w.WatchOption.Response""#),
+        "{}",
+        d.schema
+    );
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct WrapOverridden {}
+message_type!(WrapOverridden, "w.SubOver");
+impl SubscriptionQuery for WrapOverridden {
+    type Initial = Option<NamedOver>;
+    type Update = Update;
+}
+
+#[test]
+fn a_wrapped_initial_with_an_override_is_refused_like_a_bare_one() {
+    let text = error_of(schema::subscription_response::<WrapOverridden>());
+    assert!(
+        text.contains("'t.NamedOver'") && text.contains("response_schema"),
+        "{text}"
+    );
+}
+
+// a response_schema on a type that is only a reply, an item, an initial or an update
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct ReplyWithResponse {
+    n: u8,
+}
+message_type!(
+    ReplyWithResponse,
+    "w.ReplyResp",
+    response_schema = r#"{"type":"object"}"#
+);
+wrapped_reply!(UsesReplyWithResponse, "w.UsesReplyResp", ReplyWithResponse);
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct ExportsReplyWithResponse {}
+message_type!(ExportsReplyWithResponse, "w.ExportsReplyResp");
+impl StreamingQuery for ExportsReplyWithResponse {
+    type Item = Option<ReplyWithResponse>;
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct WatchesReplyWithResponse {}
+message_type!(WatchesReplyWithResponse, "w.WatchesReplyResp");
+impl SubscriptionQuery for WatchesReplyWithResponse {
+    type Initial = Row;
+    type Update = ReplyWithResponse;
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct WatchesInitialWithResponse {}
+message_type!(WatchesInitialWithResponse, "w.WatchesInitialResp");
+impl SubscriptionQuery for WatchesInitialWithResponse {
+    type Initial = Box<ReplyWithResponse>;
+    type Update = Update;
+}
+
+#[test]
+fn a_response_schema_on_a_reply_only_type_is_refused_naming_both_types() {
+    for (text, request) in [
+        (
+            error_of(schema::query_response::<UsesReplyWithResponse>()),
+            "w.UsesReplyResp",
+        ),
+        (
+            error_of(schema::streaming_response::<ExportsReplyWithResponse>()),
+            "w.ExportsReplyResp",
+        ),
+        (
+            error_of(schema::subscription_response::<WatchesReplyWithResponse>()),
+            "w.WatchesReplyResp",
+        ),
+        (
+            error_of(schema::subscription_response::<WatchesInitialWithResponse>()),
+            "w.WatchesInitialResp",
+        ),
+    ] {
+        assert!(
+            text.contains("'w.ReplyResp'")
+                && text.contains(request)
+                && text.contains("response_schema"),
+            "{text}"
+        );
+    }
+}
+
+// a hand-written impl on a message type returns its identity
+
+#[derive(Serialize, Deserialize)]
+struct ByHand {
+    n: u8,
+}
+message_type!(ByHand, "w.ByHand", version = 9);
+impl MessageSchema for ByHand {
+    fn describe(_: &mut schema::SchemaContext) -> Result<schema::Described, schema::Refusal> {
+        Ok(schema::Described::from_schema(
+            json!({"type":"object","properties":{"n":{"type":"integer"}}}),
+        ))
+    }
+    fn named() -> Option<schema::MessageTypeInfo> {
+        Some(schema::message_type_info::<Self>())
+    }
+}
+wrapped_reply!(AsksByHand, "w.AsksByHand", ByHand);
+
+#[test]
+fn a_hand_written_impl_returns_its_identity_and_is_reported_as_an_override() {
+    let info = schema::message_type_info::<ByHand>();
+    assert_eq!(
+        (info.name, info.version, info.schema_override),
+        ("w.ByHand", 9, None)
+    );
+    let d = schema::query_response::<AsksByHand>().unwrap();
+    assert_eq!(d.version, 9);
+    assert!(d.schema_override, "hand-written descriptions are overrides");
+    assert!(d.schema.contains(r#""title":"w.ByHand""#), "{}", d.schema);
+    // a type that holds one, as a field, is a hand-written document too
+    #[derive(Serialize, Deserialize, MessageSchema)]
+    struct Holds {
+        by_hand: Option<Vec<ByHand>>,
+    }
+    message_type!(Holds, "w.Holds");
+    assert!(schema::payload::<Holds>().unwrap().schema_override);
+    // derived documents are not
+    assert!(!schema::payload::<Named>().unwrap().schema_override);
+}
+
+// flatten refusals carry the field path
+
+refused!(
+    flatten_of_a_map_names_the_field,
+    "r.FlatPath",
+    {
+        #[derive(Serialize, Deserialize, MessageSchema)]
+        struct Inner {
+            #[serde(flatten)]
+            rest: HashMap<String, String>,
+        }
+        #[derive(Serialize, Deserialize, MessageSchema)]
+        struct Refused {
+            wrapper: Inner,
+        }
+    },
+    "field 'wrapper.rest'",
+    "flatten"
+);
+
+// serde_json::Map is an object with any content
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct WithMap {
+    free: serde_json::Map<String, Value>,
+    maybe: Option<serde_json::Map<String, Value>>,
+}
+message_type!(WithMap, "w.WithMap");
+
+#[test]
+fn a_json_map_is_an_object_with_any_values() {
+    let doc: Value = serde_json::from_str(&schema::payload::<WithMap>().unwrap().schema).unwrap();
+    let object = json!({"type":"object","additionalProperties":{}});
+    assert_eq!(doc["properties"]["free"], object);
+    assert_eq!(
+        doc["properties"]["maybe"],
+        json!({"anyOf":[object,{"type":"null"}]})
+    );
+    assert_eq!(doc["required"], json!(["free"]));
+}
+
+// Option<Option<T>> is one anyOf and counts its depth once
+
+fn depth_of(text: &str) -> usize {
+    let (mut depth, mut deepest, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+    for c in text.chars() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                '"' => in_string = true,
+                '{' | '[' => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    deepest
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct OneOption {
+    v: Option<String>,
+}
+message_type!(OneOption, "w.OneOption");
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct TwoOptions {
+    v: Option<Option<String>>,
+}
+message_type!(TwoOptions, "w.TwoOptions");
+
+#[test]
+fn an_option_of_an_option_is_one_any_of_and_counts_depth_once() {
+    let one = schema::payload::<OneOption>().unwrap().schema;
+    let two = schema::payload::<TwoOptions>().unwrap().schema;
+    let prop = |text: &str| serde_json::from_str::<Value>(text).unwrap()["properties"]["v"].clone();
+    assert_eq!(
+        prop(&one),
+        json!({"anyOf":[{"type":"string"},{"type":"null"}]})
+    );
+    assert_eq!(prop(&two), prop(&one));
+    assert_eq!(depth_of(&one), depth_of(&two));
+}
+
+/// The generation limit is never tighter than the real depth: a chain that fits generates, and
+/// the document passes the hub's depth check.
+#[test]
+fn generation_depth_matches_the_document_depth() {
+    #[derive(Serialize, Deserialize, MessageSchema)]
+    struct Chain {
+        v: Option<Option<Vec<Option<Option<Vec<Option<Option<String>>>>>>>>,
+    }
+    message_type!(Chain, "w.Chain");
+    let doc = schema::payload::<Chain>().unwrap().schema;
+    assert!(depth_of(&doc) <= 100);
+    assert_eq!(depth_of(&doc), 11, "{doc}");
+}
+
+// #[serde(other)] is accepted on a unit variant
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+enum Level {
+    Low,
+    High,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct HasLevel {
+    level: Level,
+}
+message_type!(HasLevel, "w.HasLevel");
+
+#[test]
+fn serde_other_on_a_unit_variant_is_accepted() {
+    let doc: Value = serde_json::from_str(&schema::payload::<HasLevel>().unwrap().schema).unwrap();
+    let written: Vec<Value> = [Level::Low, Level::High, Level::Unknown]
+        .iter()
+        .map(|l| serde_json::to_value(l).unwrap())
+        .collect();
+    assert_eq!(doc["properties"]["level"]["enum"], Value::Array(written));
+}
+
+// the bytes helper is recognised by its full path only
+
+mod bytes_base64 {
+    pub fn serialize<S: serde::Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(v)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        serde::Deserialize::deserialize(d)
+    }
+}
+
+refused!(
+    a_look_alike_bytes_base64_module,
+    "r.Lookalike",
+    {
+        #[derive(Serialize, Deserialize, MessageSchema)]
+        struct Refused {
+            #[serde(with = "crate::bytes_base64")]
+            blob: Vec<u8>,
+        }
+    },
+    "field 'blob'",
+    "with ="
+);
+
+#[test]
+fn the_full_helper_path_is_accepted_with_or_without_leading_colons() {
+    #[derive(Serialize, Deserialize, MessageSchema)]
+    struct Blobs {
+        #[serde(with = "snodra_messaging::schema::bytes_base64")]
+        a: Vec<u8>,
+        #[serde(with = "::snodra_messaging::schema::bytes_base64")]
+        b: Vec<u8>,
+    }
+    message_type!(Blobs, "w.Blobs");
+    let doc: Value = serde_json::from_str(&schema::payload::<Blobs>().unwrap().schema).unwrap();
+    let base64 = json!({"type":"string","contentEncoding":"base64"});
+    assert_eq!(
+        (&doc["properties"]["a"], &doc["properties"]["b"]),
+        (&base64, &base64)
+    );
+}

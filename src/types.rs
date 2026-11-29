@@ -92,8 +92,11 @@ pub trait Event:
 /// only a *field* of another message does not apply (the parent's schema describes the field by
 /// its type), and a registration refuses what would leave an override unused:
 /// `response_schema` on a request whose reply (or item) type is a message type of its own (that
-/// type's `schema` describes the response), and a `schema` on a subscription's initial or update
-/// type (they are nested in one response document: use `response_schema` on the request).
+/// type's `schema` describes the response), a `response_schema` on a type that is only a reply,
+/// an item, an initial or an update type (it describes the response of a request, so it is unused
+/// there), and a `schema` on a subscription's initial or update type (they are nested in one
+/// response document: use `response_schema` on the request). A reply declared as `Option<T>`,
+/// `Box<T>`, `Arc<T>` or `Rc<T>` keeps the identity of `T`.
 ///
 /// A version below 1 does not compile:
 ///
