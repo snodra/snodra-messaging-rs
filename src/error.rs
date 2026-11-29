@@ -41,6 +41,11 @@ pub enum MessagingError {
     HubConnectionLost(String),
     #[error("{0}")]
     HubRegistrationRejected(String),
+    /// A message type's contract cannot be built: a version below 1, or a JSON Schema the library
+    /// cannot generate, or an override outside the hub's limits. Found before the library
+    /// connects; the text names the type.
+    #[error("{0}")]
+    InvalidContract(String),
     /// Hub code CANCELLED: the hub ended a streaming query (it outlived
     /// `SNODRA_SERVER_MAX_STREAM_DURATION`). Not retried.
     #[error("{0}")]
@@ -143,6 +148,7 @@ impl MessagingError {
             Self::HubUnavailable(_) => "HubUnavailable",
             Self::HubConnectionLost(_) => "HubConnectionLost",
             Self::HubRegistrationRejected(_) => "HubRegistrationRejected",
+            Self::InvalidContract(_) => "InvalidContract",
             Self::Cancelled(_) => "Cancelled",
             Self::Serialization(_) => "Serialization",
             Self::Storage(_) => "Storage",

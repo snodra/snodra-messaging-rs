@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     HubPool, HubSettings, Inbound, RegisteredTypes, RemoteError, ReplyTo, ScatterOptions,
     ScatterPart, Sender, SenderSettings,
@@ -19,11 +20,11 @@ use support::fake_hub::FakeHub;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Find {
     term: String,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Found {
     service: String,
     instance: String,

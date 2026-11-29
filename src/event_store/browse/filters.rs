@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::records::{RecordView, escaped};
 use super::{BrowseError, quoted};
+use crate::schema::{Described, MessageSchema, Refusal, SchemaContext};
 
 /// A filter value (and `q`) is at most this many bytes.
 pub const MAX_FILTER: usize = 1024;
@@ -20,9 +21,19 @@ pub enum TimeArg {
     Text(String),
 }
 
+/// An integer or a string: serde writes the untagged enum as either, which the derive refuses as
+/// polymorphic, so its schema is written by hand.
+impl MessageSchema for TimeArg {
+    fn describe(_cx: &mut SchemaContext) -> Result<Described, Refusal> {
+        Ok(Described::from_schema(serde_json::json!({
+            "anyOf": [{"type": "integer"}, {"type": "string"}]
+        })))
+    }
+}
+
 /// The filters of a search or a tail, as sent: every field optional, an empty text the same as
 /// an absent one (a form sends every field). Every set filter must hold.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFilter {
     /// The event's time is at least this...

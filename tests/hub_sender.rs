@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::RetryPolicy;
 use snodra_messaging::context::CURRENT;
 use snodra_messaging::hub::{
@@ -14,11 +15,11 @@ use snodra_messaging::{Command, MessageContext, MessagingError, Query, message_t
 use support::fake_hub::{FakeHub, default_ack};
 use tokio::sync::mpsc;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {
     text: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Pong {
     echoed: String,
 }
@@ -27,18 +28,18 @@ impl Command for Ping {
     type Reply = Pong;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Nop {}
 message_type!(Nop, "t.Nop");
 impl Command for Nop {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Count {
     name: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Total {
     n: u64,
 }

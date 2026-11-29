@@ -47,7 +47,23 @@ snodra-messaging-kafka = "0.8"   # or snodra-messaging-rabbitmq
 snodra-messaging-mongo = "0.8"   # or snodra-messaging-sqlx
 ```
 
-All five crates are on crates.io; no git dependency and no extra registry.
+All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency and no extra registry.
+
+## A message type
+
+```rust
+#[derive(Serialize, Deserialize, MessageSchema)]
+#[serde(rename_all = "camelCase")]
+struct PlaceOrder { order_id: String, quantity: i32 }
+
+message_type!(PlaceOrder, "orders.PlaceOrder", version = 2);
+```
+
+A message type has a version (1 by default) and a JSON Schema, derived from its definition
+(`#[derive(MessageSchema)]`, re-exported by `snodra-messaging`) or checked in with
+`schema = include_str!("…")`. The generated schema describes what `serde_json` writes; a type it cannot
+describe (recursive, an enum with data, a duration) is refused with an error that names the type and the
+field.
 
 ## A handler
 
@@ -79,10 +95,10 @@ Versions are cut by CI from the commit types. Never push a tag. When the checks 
 or `perf` is the next patch. Anything else (`docs`, `test`, `chore`, `ci`, `refactor`, `build`,
 `style`) releases nothing.
 
-All five crates share one version: `workspace.package.version` in `Cargo.toml`. CI checks that every
+All six crates share one version: `workspace.package.version` in `Cargo.toml`. CI checks that every
 crate packages at the new version. Then it commits `release: X.Y.Z` (`Cargo.toml`, `Cargo.lock` and
 the install lines of this README) and tags `vX.Y.Z`. The release workflow builds the tagged crates
-once more, publishes them to crates.io in dependency order (core first), and then creates the GitHub
+once more, publishes them to crates.io in dependency order (the derive crate first, then the core), and then creates the GitHub
 release. Pull before you push: `main` then carries that commit.
 
 - Below 1.0.0, any `type!:` subject and any line starting `BREAKING CHANGE:` in a message count as a

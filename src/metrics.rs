@@ -129,6 +129,7 @@ pub fn request_outcome(result: Result<(), &MessagingError>) -> &'static str {
         MessagingError::Cancelled(_) => "cancelled",
         MessagingError::HubUnavailable(_) | MessagingError::HubConnectionLost(_) => "unavailable",
         MessagingError::HubRegistrationRejected(_)
+        | MessagingError::InvalidContract(_)
         | MessagingError::Serialization(_)
         | MessagingError::Storage(_)
         | MessagingError::Transport(_) => "error",

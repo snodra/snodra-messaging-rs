@@ -11,6 +11,7 @@ use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::{Config, Event, MessagingError, SnodraMessaging, message_type};
 use support::containers::{HubOptions, hub_with};
 
@@ -23,7 +24,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Ordered {
     order: String,
 }

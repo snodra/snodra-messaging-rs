@@ -24,6 +24,7 @@ use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::processors::RetryResult;
 use snodra_messaging::proto::control_reply::Result as Answer;
 use snodra_messaging::proto::control_request::Action;
@@ -44,7 +45,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, MessageSchema)]
 struct Noted {
     note: String,
 }
@@ -676,7 +677,7 @@ async fn a_prepare_leaves_the_group_until_the_finish_or_the_lease_expiry() {
     late.shutdown().await;
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default)]
 struct Seen {
     note: Option<String>,
@@ -1411,10 +1412,10 @@ async fn control_requests_never_hold_the_hub_stream_and_renewals_never_wait() {
     app.shutdown().await;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, MessageSchema)]
 struct Ping {}
 message_type!(Ping, "c.Ping");
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, MessageSchema)]
 struct Pong {
     pong: bool,
 }

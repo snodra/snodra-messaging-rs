@@ -1021,6 +1021,7 @@ pub(crate) fn message_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::MessageSchema;
 
     fn delivery() -> Delivery {
         Delivery {
@@ -1208,7 +1209,7 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, MessageSchema)]
     struct Happened {}
     crate::message_type!(Happened, "t.Happened");
     impl crate::types::Event for Happened {}

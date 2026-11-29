@@ -1,14 +1,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::{MessageContext, MessageType, codec, message_type};
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Ping {
     text: String,
 }
 message_type!(Ping, "test.Ping");
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Stamped {
     at: DateTime<Utc>,
 }

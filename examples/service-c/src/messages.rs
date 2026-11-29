@@ -2,13 +2,14 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::{Command, Event, Query, StreamingQuery, SubscriptionQuery, message_type};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct Shout {
     pub text: String,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct Shouted {
     pub text: String,
 }
@@ -17,11 +18,11 @@ impl Command for Shout {
     type Reply = Shouted;
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct Reverse {
     pub text: String,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct Reversed {
     pub text: String,
 }
@@ -32,13 +33,13 @@ impl Query for Reverse {
 
 /// A shared query type: service-b owns it too, so a point query goes to one of
 /// them and a scatter-gather asks both.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct Inventory {
     pub item: String,
 }
 /// The answering service and instance (the container's host name), a fixed count per service and
 /// how many Inventory queries the instance answered so far.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, MessageSchema)]
 pub struct InventoryLevel {
     pub service: String,
     pub instance: String,
@@ -53,11 +54,11 @@ impl Query for Inventory {
 
 /// service-b's query: how often a name was greeted. service-c sends it through the hub from
 /// `GET /greetings/{name}/count`.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct CountGreetings {
     pub name: String,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct GreetingCount {
     pub name: String,
     pub count: i64,
@@ -67,7 +68,7 @@ impl Query for CountGreetings {
     type Reply = GreetingCount;
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct TextShouted {
     pub text: String,
     pub at: DateTime<Utc>,
@@ -75,7 +76,7 @@ pub struct TextShouted {
 message_type!(TextShouted, "examples.TextShouted");
 impl Event for TextShouted {}
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct TextReversed {
     pub text: String,
     pub at: DateTime<Utc>,
@@ -84,7 +85,7 @@ message_type!(TextReversed, "examples.TextReversed");
 impl Event for TextReversed {}
 
 /// Published by service-b; C only listens.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct GreetingDelivered {
     pub id: String,
     pub name: String,
@@ -95,7 +96,7 @@ impl Event for GreetingDelivered {}
 
 /// A shared streaming query type: service-b owns it too, so a stream goes
 /// to one instance of either. `fail_at > 0` makes the handler fail on reaching that row.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Rows {
     pub count: i32,
@@ -104,7 +105,7 @@ pub struct Rows {
 }
 /// One element of a `Rows` stream: the answering service and instance (the container's host
 /// name) and the row number `n` (1..=count).
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, MessageSchema)]
 pub struct Row {
     pub service: String,
     pub instance: String,
@@ -118,13 +119,13 @@ impl StreamingQuery for Rows {
 /// A shared subscription query type: service-b serves it too, so a
 /// subscription gets the current value of one of them as its initial result and then the changes
 /// of both.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct WatchCounter {
     pub name: String,
 }
 /// The initial result of `WatchCounter`: the answering service and instance (the container's host
 /// name) and the counter's current value.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, MessageSchema)]
 pub struct Counter {
     pub service: String,
     pub instance: String,
@@ -132,7 +133,7 @@ pub struct Counter {
     pub value: i64,
 }
 /// An update of `WatchCounter`: the counter `name` of `service` / `instance` now has `value`.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, MessageSchema)]
 pub struct CounterChanged {
     pub service: String,
     pub instance: String,
@@ -147,7 +148,7 @@ impl SubscriptionQuery for WatchCounter {
 
 /// Owned by service-c only: increments its counter `name` and emits the change. `service` says
 /// whose counter it is meant for; a handler that is not that service refuses it.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct IncrementCounter {
     pub name: String,
     pub service: String,
@@ -159,12 +160,12 @@ impl Command for IncrementCounter {
 
 /// Shared with service-b: how many subscriptions the answering instance serves now, whatever
 /// their type. `scope` is reserved (always "all").
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 pub struct OpenSubscriptions {
     #[serde(default)]
     pub scope: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, MessageSchema)]
 pub struct SubscriptionCount {
     pub service: String,
     pub instance: String,
@@ -179,7 +180,7 @@ impl Query for OpenSubscriptions {
 /// Owned by service-c alone (its own idempotent adapter handles it; the saga relay delivers it
 /// locally). `text` is what the printer prints and decides by (`webhook-*`, `topic-*`, `poll-*`,
 /// `silent-*`, `crash-*`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PrintBanner {
     pub job_id: String,
@@ -192,7 +193,7 @@ impl Command for PrintBanner {
 
 /// The banner saga's poll of a `poll-*` job: attempt `attempt` (one printer call per attempt,
 /// however often the relay sends it).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PollBannerJob {
     pub job_id: String,
@@ -204,7 +205,7 @@ impl Command for PollBannerJob {
 }
 
 /// The printer printed the banner (from the webhook, the printer's topic or a poll).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BannerPrinted {
     pub job_id: String,
@@ -215,7 +216,7 @@ impl Event for BannerPrinted {}
 
 /// The banner saga gave up: `reason` is `TIMEOUT` or the `SagaCommandFailed` reason
 /// (`UNKNOWN_OUTCOME`, `EXHAUSTED`, ...).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BannerFailed {
     pub job_id: String,
@@ -228,7 +229,7 @@ impl Event for BannerFailed {}
 /// An audit note, published by `POST /audit/notes` with `key` as its Kafka key (notes of one key
 /// are handled in order) and handled by service-c's `audit` processor. Only service-c knows this
 /// type (service-b's own `examples.AuditNote` is another one, handled by its own `audit`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 pub struct ShoutAudit {
     pub key: String,
     pub text: String,

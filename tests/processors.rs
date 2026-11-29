@@ -21,6 +21,7 @@ use rdkafka::message::{Header, Headers, Message, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::processors::{DeadLetters, RetryResult};
 use snodra_messaging::proto::{ProcessorState, ProcessorStatus};
@@ -42,14 +43,14 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, MessageSchema)]
 struct Placed {
     order: String,
 }
 message_type!(Placed, "p.Placed");
 impl Event for Placed {}
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default)]
 struct Tracker {
     order: Option<String>,

@@ -1,0 +1,2 @@
+{  "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "title": "fixtures.PlaceOrder", "type": "object", "x": 1.50, "y": -0.0, "z": 1e2 }

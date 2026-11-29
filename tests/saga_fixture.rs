@@ -10,13 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::saga::FailureReason;
 use snodra_messaging::saga::testing::SagaTestFixture;
 use snodra_messaging::{Command, Event, MessagingError, SagaDefinition, message_type};
 
 macro_rules! event {
     ($name:ident, $wire:literal, { $($field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
         #[serde(rename_all = "camelCase")]
         struct $name { $($field: $ty),* }
         message_type!($name, $wire);
@@ -26,7 +27,7 @@ macro_rules! event {
 
 macro_rules! command {
     ($name:ident, $wire:literal, { $($field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Debug, Serialize, Deserialize)]
+        #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
         #[serde(rename_all = "camelCase")]
         struct $name { $($field: $ty),* }
         message_type!($name, $wire);
@@ -50,7 +51,7 @@ fn order_id(e: &OrderPlaced) -> Option<String> {
 }
 
 /// The spec's PaymentSaga, plus a published event on the timeout.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Payment {
     order_id: Option<String>,
@@ -103,7 +104,7 @@ fn payment_saga(d: SagaDefinition<Payment>) -> SagaDefinition<Payment> {
 }
 
 /// Reacts to its command failing, as a saga does after the relay reports `SagaCommandFailed`.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Failing {
     order_id: Option<String>,
 }
@@ -136,7 +137,7 @@ fn failing_saga(d: SagaDefinition<Failing>) -> SagaDefinition<Failing> {
 }
 
 /// Reads a header and reschedules itself like a polling saga.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Poller {
     polls: u32,
 }
@@ -169,7 +170,7 @@ fn poller_saga(d: SagaDefinition<Poller>) -> SagaDefinition<Poller> {
 
 /// State serde_json cannot write once the handler has put something in it: a map with non-string
 /// keys (the empty default passes the registration check).
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Unwritable {
     cells: HashMap<(i32, i32), String>,
 }
@@ -181,7 +182,7 @@ fn unwritable_saga(d: SagaDefinition<Unwritable>) -> SagaDefinition<Unwritable> 
     })
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Throwing {}
 
 fn throwing_saga(d: SagaDefinition<Throwing>) -> SagaDefinition<Throwing> {
@@ -477,7 +478,7 @@ fn when_command_failed_for_a_command_no_saga_sent_fails_the_step_saying_so() {
 }
 
 /// Its start handler hands the instance over from its start association to a payment reference.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Handover {}
 
 fn handover_saga(d: SagaDefinition<Handover>) -> SagaDefinition<Handover> {
@@ -498,14 +499,14 @@ fn a_start_handler_that_removes_its_own_start_association_lets_the_next_start_ev
 }
 
 /// An event that serializes to `null`, and one with a number BSON cannot hold.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Tick;
 message_type!(Tick, "fx.Tick");
 impl Event for Tick {}
 
 event!(Huge, "fx.Huge", { n: u64 });
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Ticking {}
 
 fn ticking_saga(d: SagaDefinition<Ticking>) -> SagaDefinition<Ticking> {

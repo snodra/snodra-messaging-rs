@@ -221,9 +221,10 @@ impl SagaContext {
 mod tests {
     use super::*;
     use crate::message_type;
+    use crate::schema::MessageSchema;
     use serde::Deserialize;
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct Charge {
         amount: u32,
     }
@@ -232,7 +233,7 @@ mod tests {
         type Reply = ();
     }
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct Charged {
         amount: u32,
     }

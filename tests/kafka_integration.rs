@@ -12,6 +12,7 @@ use rdkafka::consumer::{Consumer, StreamConsumer};
 use rdkafka::message::Headers;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::event_store::{SubscriptionSpec, headers};
 use snodra_messaging::events::{
@@ -26,7 +27,7 @@ use snodra_messaging::{Event, message_type};
 use support::metrics::TestMeter;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, MessageSchema)]
 struct Happened {
     id: String,
     at: DateTime<Utc>,
@@ -477,7 +478,7 @@ async fn failed_send_marks_attempts() {
     assert_eq!(d.get("failedAt"), Some(&mongodb::bson::Bson::Null));
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Huge {
     blob: String,
 }

@@ -17,6 +17,7 @@ use mongodb::bson::doc;
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::event_store::{SubscriptionSpec, headers};
 use snodra_messaging::events::dispatch::{
@@ -29,7 +30,7 @@ use snodra_messaging::hub::HandlerRegistry;
 use snodra_messaging::{Event, MessageContext, MessagingError, message_type};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, MessageSchema)]
 struct Happened {
     id: String,
     at: DateTime<Utc>,

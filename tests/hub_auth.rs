@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     HubConnection, HubPool, HubSettings, Inbound, RegisteredTypes, ScatterOptions, SendOptions,
     Sender, SenderSettings, StreamOptions, SubscriptionOptions,
@@ -23,28 +24,28 @@ use support::fake_hub::{Acl, AuthMode, FakeHub};
 use support::logs::Captured;
 use tokio::sync::mpsc;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Do {}
 message_type!(Do, "orders.Do");
 impl Command for Do {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ask {}
 message_type!(Ask, "orders.Ask");
 impl Query for Ask {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Rows {}
 message_type!(Rows, "orders.Rows");
 impl StreamingQuery for Rows {
     type Item = u32;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Watch {}
 message_type!(Watch, "orders.Watch");
 impl SubscriptionQuery for Watch {

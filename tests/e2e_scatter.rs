@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{ScatterOptions, SendOptions};
 use snodra_messaging::{Config, MessagingError, Query, SnodraMessaging, message_type};
 use support::containers::{HubContainer, HubOptions, hub_with};
@@ -24,11 +25,11 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Find {
     delay_ms: u64,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 struct Found {
     service: String,
 }

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::LocalEventDispatcher;
 use snodra_messaging::external::webhook::{
     SECRET_HEADER, SIGNATURE_HEADER, constant_time_eq, hmac_hex, verify, verify_with,
@@ -20,7 +21,7 @@ use snodra_messaging::saga::{NoopSagaMetrics, SagaDefinition, SagaRetry, SagaRun
 use snodra_messaging::{Event, MessageContext, MessagingError, RetryPolicy, message_type};
 use support::saga::{Store, state, t0};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Hook {
     job_id: String,
@@ -29,12 +30,12 @@ struct Hook {
 message_type!(Hook, "wh.Hook");
 impl Event for Hook {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Unwanted {}
 message_type!(Unwanted, "wh.Unwanted");
 impl Event for Unwanted {}
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Job {
     job_id: Option<String>,

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     Dispatcher, HandlerRegistry, HubPool, HubSettings, Inbound, QueryUpdateEmitter,
     RegisteredTypes, Sender, SenderSettings, SubscriptionOptions,
@@ -26,7 +27,7 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 
 /// A unary query, next to the subscription ones.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Lookup {}
 message_type!(Lookup, "t.Lookup");
 impl Query for Lookup {
@@ -34,17 +35,17 @@ impl Query for Lookup {
 }
 
 /// A subscription query: the latest quote of `symbol`, then every tick of it.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Prices {
     symbol: String,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Quote {
     symbol: String,
     price: u32,
     instance: String,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Tick {
     symbol: String,
     price: u32,
@@ -56,7 +57,7 @@ impl SubscriptionQuery for Prices {
 }
 
 /// A shared subscription type: several services own it.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct SharedPrices {
     symbol: String,
 }
@@ -67,7 +68,7 @@ impl SubscriptionQuery for SharedPrices {
 }
 
 /// A command, next to the queries.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Fill {
     data: String,
 }
@@ -77,7 +78,7 @@ impl Command for Fill {
 }
 
 /// A streaming query, for the mismatch tests.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Export {}
 message_type!(Export, "t.Export");
 impl StreamingQuery for Export {
@@ -85,7 +86,7 @@ impl StreamingQuery for Export {
 }
 
 /// A subscription type that requires the `admin` role.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Admin {}
 message_type!(Admin, "t.Admin");
 impl SubscriptionQuery for Admin {
@@ -414,7 +415,7 @@ fn subscription_handlers_are_query_types_exclusive_or_shared() {
 }
 
 /// `t.Prices` as a unary query, for the mismatch tests.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct PricesOnce {}
 message_type!(PricesOnce, "t.Prices");
 impl Query for PricesOnce {
@@ -2197,7 +2198,7 @@ async fn errors_before_the_initial_part_map_to_the_unary_errors() {
         None,
     )
     .await;
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct AsSubscription {}
     message_type!(AsSubscription, "t.Fill");
     impl SubscriptionQuery for AsSubscription {

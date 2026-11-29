@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     AuthKind, Dispatcher, HandlerRegistry, HubConnection, HubPool, HubSettings, Inbound, ReplyTo,
     SendOptions, Sender, SenderSettings, SubscriptionOptions,
@@ -498,7 +499,7 @@ async fn without_a_good_pair_to_fall_back_on_the_attempt_fails_and_nothing_is_of
 
 // Rotation: a renewed pair rolls the pool's connections over, one hub at a time.
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {}
 message_type!(Ping, "t.Ping");
 impl Command for Ping {
@@ -1236,10 +1237,10 @@ async fn a_send_stops_waiting_for_the_roll_at_its_own_deadline() {
 }
 
 /// A subscription query this instance consumes (another service owns it).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Prices {}
 message_type!(Prices, "t.Prices");
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 struct Quote {}
 impl SubscriptionQuery for Prices {
     type Initial = Quote;

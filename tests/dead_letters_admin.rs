@@ -26,6 +26,7 @@ fn storage(e: mongodb::error::Error) -> MessagingError {
     MessagingError::Storage(e.to_string())
 }
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 
 macro_rules! require_docker {
     () => {
@@ -36,7 +37,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, MessageSchema)]
 struct Placed {
     order: String,
 }

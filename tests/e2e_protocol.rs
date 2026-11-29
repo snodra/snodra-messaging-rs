@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     CLIENT_VERSION, HubConnection, HubPool, HubSettings, Inbound, PERMIT_FLUSH_AFTER,
     RegisteredTypes, SendOptions, Sender, SenderSettings,
@@ -42,21 +43,21 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Fast {}
 message_type!(Fast, "proto.Fast");
 impl Command for Fast {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Slow {}
 message_type!(Slow, "proto.Slow");
 impl Command for Slow {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Hang {}
 message_type!(Hang, "proto.Hang");
 impl Command for Hang {
@@ -300,21 +301,21 @@ async fn reconnects_within_the_backoff_cap_after_a_hub_restart() {
 
 // ---- Flow control, priority, retry ----
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowSlow {}
 message_type!(FlowSlow, "flow.Slow");
 impl Command for FlowSlow {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowGate {}
 message_type!(FlowGate, "flow.Gate");
 impl Command for FlowGate {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowRec {
     label: String,
 }
@@ -323,28 +324,28 @@ impl Command for FlowRec {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowFail {}
 message_type!(FlowFail, "flow.Fail");
 impl Command for FlowFail {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowHang {}
 message_type!(FlowHang, "flow.Hang");
 impl Command for FlowHang {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowZero {}
 message_type!(FlowZero, "flow.Zero");
 impl Command for FlowZero {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct FlowHangQuery {}
 message_type!(FlowHangQuery, "flow.HangQuery");
 impl Query for FlowHangQuery {

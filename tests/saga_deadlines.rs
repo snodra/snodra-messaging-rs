@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::SagaStage;
 use snodra_messaging::saga::store::{DeadlineDocument, DeadlineStatus, DispatchKind, SagaDocument};
 use snodra_messaging::saga::{
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 macro_rules! event {
     ($name:ident, $wire:literal, { $($field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Serialize, Deserialize)]
+        #[derive(Clone, Serialize, Deserialize, MessageSchema)]
         #[serde(rename_all = "camelCase")]
         struct $name { $($field: $ty),* }
         message_type!($name, $wire);
@@ -38,7 +39,7 @@ event!(CancelOne, "dl.CancelOne", { order_id: String });
 event!(CancelAll, "dl.CancelAll", { order_id: String, name: String });
 event!(Paid, "dl.Paid", { order_id: String });
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 struct CancelCharge {
     r#ref: String,
 }
@@ -47,12 +48,12 @@ impl Command for CancelCharge {
     type Reply = ();
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 struct TimeoutPayload {
     reason: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Charge {
     order_id: Option<String>,

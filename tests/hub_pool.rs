@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     DEFAULT_REQUEST_TIMEOUT, HubPool, HubSettings, Inbound, ReplyTo, SendOptions, Sender,
     SenderSettings, rendezvous_score,
@@ -18,14 +19,14 @@ use snodra_messaging::{Command, MessagingError, Query, RetryPolicy, message_type
 use support::fake_hub::{Event, FakeHub, default_ack};
 use tokio::sync::mpsc;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {}
 message_type!(Ping, "t.Ping");
 impl Command for Ping {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Look {}
 message_type!(Look, "t.Look");
 impl Query for Look {
@@ -494,7 +495,7 @@ async fn a_request_written_before_its_hub_drops_is_connection_lost() {
     c.shutdown().await;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Blob {
     data: String,
 }
@@ -1339,7 +1340,7 @@ async fn instance_status_goes_out_at_once_when_the_live_hubs_change() {
     c.shutdown().await;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct BlobFind {
     data: String,
 }
@@ -1348,7 +1349,7 @@ impl Query for BlobFind {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct BlobRows {
     data: String,
 }
@@ -1357,7 +1358,7 @@ impl snodra_messaging::StreamingQuery for BlobRows {
     type Item = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct BlobWatch {
     data: String,
 }

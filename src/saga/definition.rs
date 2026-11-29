@@ -456,29 +456,30 @@ pub(crate) fn validate_registrations(
 mod tests {
     use super::*;
     use crate::message_type;
+    use crate::schema::MessageSchema;
     use serde::Deserialize;
 
-    #[derive(Default, Serialize, Deserialize)]
+    #[derive(Default, Serialize, Deserialize, MessageSchema)]
     struct Payment {
         order_id: Option<String>,
         log: Vec<String>,
     }
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct OrderPlaced {
         order_id: String,
     }
     message_type!(OrderPlaced, "t.OrderPlaced");
     impl Event for OrderPlaced {}
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct ChargeSucceeded {
         payment_ref: String,
     }
     message_type!(ChargeSucceeded, "t.ChargeSucceeded");
     impl Event for ChargeSucceeded {}
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct Note {
         text: String,
     }

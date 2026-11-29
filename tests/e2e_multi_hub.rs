@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::SendOptions;
 use snodra_messaging::{Command, Config, MessagingError, SnodraMessaging, message_type};
 use support::containers::{HubContainer, HubOptions, free_port, hub_with, wait_until_reachable};
@@ -23,7 +24,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Work {}
 message_type!(Work, "e2e.Work");
 impl Command for Work {

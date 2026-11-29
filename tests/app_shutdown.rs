@@ -6,11 +6,12 @@ mod support;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::proto::{self, ServerMessage, server_message};
 use snodra_messaging::{Config, Query, SnodraMessaging, SubscriptionQuery, message_type};
 use support::fake_hub::FakeHub;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Watch {}
 message_type!(Watch, "shutdown.Watch");
 impl SubscriptionQuery for Watch {
@@ -18,7 +19,7 @@ impl SubscriptionQuery for Watch {
     type Update = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Hang {}
 message_type!(Hang, "shutdown.Hang");
 impl Query for Hang {

@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::event_store::headers;
 use snodra_messaging::events::{RecordDisposition, classify, new_outbox_entry};
 use snodra_messaging::hub::HandlerRegistry;
 use snodra_messaging::{Event, Identity, MessageContext, message_type};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Happened {
     id: String,
     at: DateTime<Utc>,
@@ -52,6 +53,16 @@ fn an_event_that_is_not_a_json_object_is_invalid() {
     #[derive(Serialize)]
     struct Unit;
     message_type!(Unit, "t.Unit");
+    impl snodra_messaging::MessageSchema for Unit {
+        fn describe(
+            _: &mut snodra_messaging::schema::SchemaContext,
+        ) -> Result<snodra_messaging::schema::Described, snodra_messaging::schema::Refusal>
+        {
+            Ok(snodra_messaging::schema::Described::from_schema(
+                serde_json::json!({}),
+            ))
+        }
+    }
     impl Event for Unit {}
     impl<'de> Deserialize<'de> for Unit {
         fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
@@ -67,7 +78,7 @@ fn an_event_that_is_not_a_json_object_is_invalid() {
 
 #[test]
 fn an_event_with_an_integer_above_i64_max_is_invalid() {
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct Big {
         n: u64,
     }

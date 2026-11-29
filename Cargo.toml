@@ -9,6 +9,7 @@ version = "0.8.0"
 
 [workspace.dependencies]
 snodra-messaging = { path = ".", version = "0.8.0" }
+snodra-messaging-macros = { path = "crates/snodra-messaging-macros", version = "0.8.0" }
 
 [package]
 name = "snodra-messaging"
@@ -25,6 +26,8 @@ keywords = ["messaging","grpc","events","cqrs","rust"]
 categories = ["network-programming","api-bindings"]
 
 [dependencies]
+# #[derive(MessageSchema)], re-exported as snodra_messaging::MessageSchema.
+snodra-messaging-macros = { workspace = true }
 # TLS: rustls with the ring provider (as the hub does) and the platform roots; no C toolchain.
 tonic = { version = "0.14.8", features = ["tls-ring", "tls-native-roots"] }
 tonic-prost = "0.14.8"

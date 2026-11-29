@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::context::CURRENT;
 use snodra_messaging::events::EventBus;
 use snodra_messaging::events::dispatch::{LocalEventDispatcher, NoSagas, SagaStage};
@@ -48,7 +49,7 @@ fn outbox_document(record: snodra_messaging::store::memory::OutboxRecord) -> Out
 
 macro_rules! message {
     ($name:ident, $wire:literal, $trait:ident, { $($field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Serialize, Deserialize)]
+        #[derive(Clone, Serialize, Deserialize, MessageSchema)]
         #[serde(rename_all = "camelCase")]
         struct $name { $($field: $ty),* }
         message_type!($name, $wire);
@@ -92,7 +93,7 @@ fn reason_text(reason: FailureReason) -> String {
         .to_string()
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Order {
     order_id: Option<String>,

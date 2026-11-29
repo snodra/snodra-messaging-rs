@@ -3,16 +3,17 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use snodra_messaging::MessageSchema;
 use snodra_messaging::saga::{FailureReason, SagaCommandFailed};
 use snodra_messaging::{Config, Event, MessageType, SnodraMessaging, SnodraMessagingBuilder};
 use snodra_messaging::{MessagingError, SagaDefinition, message_type};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Payment {
     order_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct OrderPlaced {
     order_id: String,
 }
@@ -79,7 +80,7 @@ async fn two_sagas_with_one_name_are_refused() {
 }
 
 /// Serialises its `n` as `a` but reads it as `b`: a stored state it cannot read back.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Lossy {
     #[serde(rename(serialize = "a", deserialize = "b"))]
     n: u32,
@@ -97,7 +98,7 @@ async fn a_state_that_does_not_round_trip_is_refused_naming_the_saga() {
 
 #[tokio::test]
 async fn a_state_that_is_not_a_json_object_is_refused() {
-    #[derive(Default, Serialize, Deserialize)]
+    #[derive(Default, Serialize, Deserialize, MessageSchema)]
     struct Counter(u32);
     let message = refused(builder().await.saga::<Counter>("counter", |d| {
         d.start_on::<OrderPlaced>("orderId", order_id, |_, _, _| Ok(()))

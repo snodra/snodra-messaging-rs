@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::SubscriptionOptions;
 use snodra_messaging::{Config, MessagingError, SnodraMessaging, SubscriptionQuery, message_type};
 use support::containers::{HubContainer, HubOptions, hub_with};
@@ -31,16 +32,16 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Prices {
     symbol: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Quote {
     symbol: String,
     price: u32,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Tick {
     from: String,
     price: u32,
@@ -52,7 +53,7 @@ impl SubscriptionQuery for Prices {
 }
 
 /// The same, shared by several services.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct SharedPrices {
     symbol: String,
 }

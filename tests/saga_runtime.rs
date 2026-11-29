@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::SagaStage;
 use snodra_messaging::saga::store::{Association, DeadlineStatus, DispatchKind};
 use snodra_messaging::saga::{
@@ -765,13 +766,13 @@ async fn an_association_header_routes_by_the_message_header() {
 }
 
 /// Handles `SagaCommandFailed` but never associates itself with its own id.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Quiet {
     order_id: Option<String>,
     failures: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 struct QuietStart {
     order_id: String,
 }
@@ -978,12 +979,12 @@ async fn the_clock_decides_created_at_and_deadline_due_times() {
     );
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 struct Handover {
     order_id: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct HandoverPlaced {
     order_id: String,

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     Dispatcher, HandlerRegistry, HubPool, HubSettings, Inbound, RegisteredTypes, Sender,
     SenderSettings, StreamOptions,
@@ -26,14 +27,14 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 
 /// A unary query, next to the streaming ones.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Lookup {}
 message_type!(Lookup, "t.Lookup");
 impl Query for Lookup {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct SharedLookup {}
 message_type!(SharedLookup, "t.SharedLookup");
 impl Query for SharedLookup {
@@ -42,13 +43,13 @@ impl Query for SharedLookup {
 
 /// `n` rows, the first at once and every other one after `delay_ms`; the handler fails at row
 /// `fail_at` (an error item).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Export {
     n: u32,
     delay_ms: u64,
     fail_at: Option<u32>,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
 struct Row {
     i: u32,
 }
@@ -57,7 +58,7 @@ impl StreamingQuery for Export {
     type Item = Row;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct SharedExport {}
 message_type!(SharedExport, "t.SharedExport");
 impl StreamingQuery for SharedExport {
@@ -83,7 +84,7 @@ fn rows(export: Export) -> impl futures::Stream<Item = Result<Row, MessagingErro
 }
 
 /// A command of `size` bytes, used to fill a stream.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Fill {
     data: String,
 }
@@ -93,7 +94,7 @@ impl Command for Fill {
 }
 
 /// A unary query whose handler never answers (until cancelled).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Hang {}
 message_type!(Hang, "t.Hang");
 impl Query for Hang {
@@ -101,7 +102,7 @@ impl Query for Hang {
 }
 
 /// A streaming query whose handler panics.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Kaboom {}
 message_type!(Kaboom, "t.Kaboom");
 impl StreamingQuery for Kaboom {
@@ -109,7 +110,7 @@ impl StreamingQuery for Kaboom {
 }
 
 /// A streaming query that requires the `admin` role.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Admin {}
 message_type!(Admin, "t.Admin");
 impl StreamingQuery for Admin {
@@ -652,7 +653,7 @@ async fn a_hub_cancel_aborts_a_unary_handler() {
     h.shutdown().await;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Busy {}
 message_type!(Busy, "t.Busy");
 impl Query for Busy {
@@ -708,7 +709,7 @@ async fn a_cancelled_requests_permit_goes_back_once_its_handler_ended() {
     h.shutdown().await;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Quick {}
 message_type!(Quick, "t.Quick");
 impl Query for Quick {
@@ -1695,7 +1696,7 @@ async fn errors_before_the_first_part_map_to_the_unary_errors() {
         None,
     )
     .await;
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize, MessageSchema)]
     struct AsStream {}
     message_type!(AsStream, "t.Fill");
     impl StreamingQuery for AsStream {
@@ -1907,7 +1908,7 @@ async fn a_pool_sends_each_stream_to_one_hub() {
 }
 
 /// A big streaming query, to fill a stream.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct BigExport {
     term: String,
 }

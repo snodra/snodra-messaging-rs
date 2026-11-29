@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::dispatch::{LocalEventDispatcher, NoSagas};
 use snodra_messaging::events::{EventBus, SagaStage};
 use snodra_messaging::external::{
@@ -29,7 +30,7 @@ use snodra_messaging::time::epoch_ms;
 use snodra_messaging::{Command, Event, MessagingError, RetryPolicy, SendOptions, message_type};
 use support::saga::{Store, event_ctx, state, t0};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Print {
     job_id: String,
@@ -37,7 +38,7 @@ struct Print {
 }
 message_type!(Print, "ex.Print");
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Receipt {
     job_id: String,
@@ -47,7 +48,7 @@ impl Command for Print {
     type Reply = Receipt;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct PrintSafe {
     job_id: String,
@@ -57,7 +58,7 @@ impl Command for PrintSafe {
     type Reply = Receipt;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Poll {
     job_id: String,
@@ -68,7 +69,7 @@ impl Command for Poll {
     type Reply = ();
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Stamp {
     job_id: String,
@@ -706,7 +707,7 @@ fn the_new_error_kinds_carry_their_markers_and_classify_for_the_relay() {
 
 // ---- with the saga relay -------------------------------------------------------------------------
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct OrderStarted {
     order_id: String,
@@ -714,7 +715,7 @@ struct OrderStarted {
 message_type!(OrderStarted, "rl.Start");
 impl Event for OrderStarted {}
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Charge {
     order_id: String,
@@ -724,7 +725,7 @@ impl Command for Charge {
     type Reply = ();
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Order {
     order_id: Option<String>,

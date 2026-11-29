@@ -10,18 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::store::DeadLetterReason;
 use snodra_messaging::testing::InMemoryStores;
 use snodra_messaging::{Event, MessagingError, SendOptions, SnodraMessaging, message_type};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 struct OrderPlaced {
     order: String,
 }
 message_type!(OrderPlaced, "zero.OrderPlaced");
 impl Event for OrderPlaced {}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 struct OrderConfirmed {
     order: String,
 }
@@ -168,7 +169,7 @@ async fn an_event_is_relayed_without_waiting_for_the_poll() {
 /// an hour passes, not before.
 #[tokio::test(start_paused = true)]
 async fn paused_time_moves_the_applications_clock() {
-    #[derive(Default, Serialize, Deserialize)]
+    #[derive(Default, Serialize, Deserialize, MessageSchema)]
     struct Timed {
         order: String,
     }
@@ -279,7 +280,7 @@ async fn without_a_hub_a_command_fails_at_once_naming_the_setting() {
     );
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 struct PlaceOrder {
     order: String,
 }
@@ -312,7 +313,7 @@ async fn awaiting_a_hub_that_is_off_answers_false_at_once() {
     app.shutdown().await;
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
 struct Ship {
     order: String,
 }
@@ -326,7 +327,7 @@ impl snodra_messaging::Command for Ship {
 /// this instance's handler.
 #[tokio::test]
 async fn with_the_hub_off_the_routing_option_changes_nothing() {
-    #[derive(Default, Serialize, Deserialize)]
+    #[derive(Default, Serialize, Deserialize, MessageSchema)]
     struct Shipping {
         order: String,
     }

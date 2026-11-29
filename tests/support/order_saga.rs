@@ -7,6 +7,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::saga::{EventOutcome, SagaDefinition, SagaMetrics, SagaType};
 use snodra_messaging::{Command, Event, MessagingError, message_type};
 
@@ -14,7 +15,7 @@ use super::saga::t0;
 
 macro_rules! event {
     ($name:ident, $wire:literal, { $($field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Serialize, Deserialize)]
+        #[derive(Clone, Serialize, Deserialize, MessageSchema)]
         #[serde(rename_all = "camelCase")]
         pub struct $name { $(pub $field: $ty),* }
         message_type!($name, $wire);
@@ -34,7 +35,7 @@ event!(Done, "rt.Done", { order_id: String });
 event!(Priced, "rt.Priced", { order_id: String, amount: String, tags: BTreeMap<String, String> });
 event!(PriceCheck, "rt.PriceCheck", { order_id: String });
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DoIt {
     pub order_id: String,
@@ -44,7 +45,7 @@ impl Command for DoIt {
     type Reply = ();
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChargeAmount {
     pub amount: String,
@@ -56,7 +57,7 @@ impl Command for ChargeAmount {
 }
 
 /// A deadline payload without a wire name.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Nudge {
     pub order_id: String,
@@ -120,7 +121,7 @@ impl Gate {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Order {
     pub order_id: Option<String>,
@@ -238,7 +239,7 @@ pub fn order_saga(gate: &Arc<Gate>) -> SagaType {
 }
 
 /// Throws on every event, as a broken saga type does.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 pub struct Broken {}
 
 pub fn broken_saga(gate: &Arc<Gate>) -> SagaType {
@@ -260,7 +261,7 @@ pub fn broken_saga(gate: &Arc<Gate>) -> SagaType {
 }
 
 /// Associates by the message header `x-order` instead of an event property.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 pub struct Header {
     pub notes: u32,
 }
@@ -277,7 +278,7 @@ pub fn header_saga() -> SagaType {
 
 /// Keeps a decimal as text and a map with awkward keys (`a.b`, `$c`) in its state and sends them
 /// in commands.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default)]
 pub struct Price {
     pub order_id: Option<String>,
@@ -321,7 +322,7 @@ pub fn price_saga() -> SagaType {
 }
 
 /// Fails while `broken` is set, as a saga with a bug (or an unavailable collaborator) does.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 pub struct Flaky {
     pub placed: u32,
 }

@@ -16,6 +16,7 @@ use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::LocalEventDispatcher;
 use snodra_messaging::external::sources::{SourceRegistration, validate_source};
 use snodra_messaging::external::{ExternalSources, TranslatedEvent, Translator};
@@ -35,7 +36,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Replied {
     job_id: String,
@@ -44,7 +45,7 @@ struct Replied {
 message_type!(Replied, "ek.Replied");
 impl Event for Replied {}
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Job {
     job_id: Option<String>,

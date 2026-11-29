@@ -5,6 +5,7 @@
 
 mod support;
 
+use snodra_messaging::MessageSchema;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1061,7 +1062,7 @@ async fn postgres_a_handler_that_ignores_a_failed_statement_is_not_acknowledged(
     use snodra_messaging::testing::InMemoryStores;
     use snodra_messaging::{Event, SnodraMessaging, message_type};
 
-    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, MessageSchema)]
     struct Placed {
         id: String,
     }

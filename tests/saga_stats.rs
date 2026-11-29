@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::events::{EventBus, LocalEventDispatcher, SagaStage};
 use snodra_messaging::external::{ExternalCallSettings, ExternalCalls, IdempotencyKey};
 use snodra_messaging::hub::{HandlerRegistry, SendOptions};
@@ -26,7 +27,7 @@ use snodra_messaging::{Command, Event, MessagingError, RetryPolicy, message_type
 use support::order_saga::{Bump, Finish, Gate, OrderPlaced, broken_saga, order_saga};
 use support::saga::{Store, event_ctx, t0};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct DlPlaced {
     order_id: String,
@@ -35,7 +36,7 @@ struct DlPlaced {
 message_type!(DlPlaced, "dl.Placed");
 impl Event for DlPlaced {}
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Charge {
     order_id: Option<String>,
@@ -69,7 +70,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
         .unwrap()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Print {
     job_id: String,

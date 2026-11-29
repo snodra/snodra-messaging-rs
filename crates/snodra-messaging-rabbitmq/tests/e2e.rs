@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::event_store::{
     EventStore, SubscriptionEvent, SubscriptionSpec, dead_letter_source,
@@ -20,7 +21,7 @@ use snodra_messaging::store::memory::MemoryStore;
 use snodra_messaging::{Config, Event, MessagingError, SnodraMessaging, message_type};
 use snodra_messaging_rabbitmq::RabbitEventStore;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Noted {
     note: String,
 }

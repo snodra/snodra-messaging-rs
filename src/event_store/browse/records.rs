@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::event_store::headers;
+use crate::schema::MessageSchema;
 
 /// A summary's key is cut to this many bytes (at a character boundary).
 pub const MAX_KEY: usize = 128;
@@ -77,7 +78,7 @@ impl<'a> RecordView<'a> {
 
 /// An event in a search result or a tail: where it is, its key, the library headers and the
 /// payload's size. Never the payload.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventSummary {
     /// The source it is in.
@@ -134,7 +135,7 @@ impl EventSummary {
 }
 
 /// One header of a record.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderView {
     /// The name as text ([`escaped`]), cut to [`MAX_HEADER_NAME`] bytes.
@@ -152,7 +153,7 @@ pub struct HeaderView {
 
 /// One event as `snodra.events.Get` answers it: the summary, every header, and the payload when
 /// it was asked for.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventRecord {
     #[serde(flatten)]
@@ -170,6 +171,7 @@ pub struct EventRecord {
         skip_serializing_if = "Option::is_none",
         with = "present_or_null"
     )]
+    #[message_schema(as = Option<String>)]
     pub payload: Option<Option<String>>,
     /// The payload in standard base64 (its first bytes up to the payload bound) when it was asked
     /// for and is not UTF-8.

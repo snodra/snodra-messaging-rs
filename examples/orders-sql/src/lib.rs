@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::store::MessageStore;
 use snodra_messaging::{Command, Event, MessagingError, SnodraMessagingBuilder, message_type};
 use snodra_messaging_sqlx::{SqlxStore, SqlxTxExt};
@@ -23,7 +24,7 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS orders (\
     item TEXT NOT NULL, \
     status VARCHAR(16) NOT NULL)";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 pub struct PlaceOrder {
     pub id: String,
     pub item: String,
@@ -36,7 +37,7 @@ impl Command for PlaceOrder {
     type Reply = String;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 pub struct OrderPlaced {
     pub id: String,
 }

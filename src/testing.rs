@@ -6,12 +6,12 @@
 //! ```no_run
 //! # use std::time::Duration;
 //! # use snodra_messaging::testing::InMemoryStores;
-//! # use snodra_messaging::{Event, SnodraMessaging, MessagingError, message_type};
-//! # #[derive(serde::Serialize, serde::Deserialize)]
+//! # use snodra_messaging::{Event, MessageSchema, SnodraMessaging, MessagingError, message_type};
+//! # #[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 //! # struct OrderPlaced { order: String }
 //! # message_type!(OrderPlaced, "orders.OrderPlaced");
 //! # impl Event for OrderPlaced {}
-//! # #[derive(serde::Serialize, serde::Deserialize)]
+//! # #[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 //! # struct OrderConfirmed { order: String }
 //! # message_type!(OrderConfirmed, "orders.OrderConfirmed");
 //! # impl Event for OrderConfirmed {}

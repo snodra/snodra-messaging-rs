@@ -1,6 +1,7 @@
 mod support;
 
 use serde_json::json;
+use snodra_messaging::MessageSchema;
 use snodra_messaging::identity::{Guard, IdentityResolver, RolesClaim};
 use snodra_messaging::{Identity, MessageContext, MessagingError};
 
@@ -174,14 +175,14 @@ async fn without_a_jwks_a_malformed_token_is_unauthenticated() {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 struct Guarded {}
 snodra_messaging::message_type!(Guarded, "t.Guarded");
 impl snodra_messaging::Command for Guarded {
     type Reply = ();
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 struct Open {}
 snodra_messaging::message_type!(Open, "t.Open");
 impl snodra_messaging::Command for Open {

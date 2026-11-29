@@ -14,6 +14,7 @@ use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::processors::EventOptions;
 use snodra_messaging::proto::ProcessorState;
 use snodra_messaging::{Config, Event, MessagingError, SnodraMessaging, message_type};
@@ -28,7 +29,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Noted {
     note: String,
 }

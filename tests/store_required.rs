@@ -8,6 +8,7 @@ mod support;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::proto::{self, reply, server_message};
 use snodra_messaging::{
     Command, Config, Event, Query, SnodraMessaging, SnodraMessagingBuilder, message_type,
@@ -23,14 +24,14 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, MessageSchema)]
 struct Happened {
     n: u32,
 }
 message_type!(Happened, "sr.Happened");
 impl Event for Happened {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Shout {
     text: String,
 }
@@ -39,7 +40,7 @@ impl Command for Shout {
     type Reply = String;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Reverse {
     text: String,
 }
@@ -48,7 +49,7 @@ impl Query for Reverse {
     type Reply = String;
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, MessageSchema)]
 struct Tally {
     n: u32,
 }

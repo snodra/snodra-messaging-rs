@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::external::IdempotencyKey;
 use snodra_messaging::proto::{self, ServerMessage, reply, server_message};
 use snodra_messaging::{
@@ -21,7 +22,7 @@ use support::metrics::TestMeter;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {
     text: String,
 }
@@ -30,7 +31,7 @@ impl Command for Ping {
     type Reply = Pong;
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Pong {
     text: String,
     user: Option<String>,
@@ -38,7 +39,7 @@ struct Pong {
     tenant: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Lookup {}
 message_type!(Lookup, "local.Lookup");
 impl Query for Lookup {
@@ -46,7 +47,7 @@ impl Query for Lookup {
 }
 
 /// A query several services own: always through the hub.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Shared {}
 message_type!(Shared, "local.Shared");
 impl Query for Shared {
@@ -54,14 +55,14 @@ impl Query for Shared {
 }
 
 /// Another service's command.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Elsewhere {}
 message_type!(Elsewhere, "local.Elsewhere");
 impl Command for Elsewhere {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Fail {
     how: String,
 }
@@ -70,14 +71,14 @@ impl Command for Fail {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Admin {}
 message_type!(Admin, "local.Admin");
 impl Command for Admin {
     type Reply = String;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Slow {}
 message_type!(Slow, "local.Slow");
 impl Command for Slow {
@@ -607,14 +608,14 @@ async fn before_start_always_through_the_hub_answers_nothing_in_process() {
     assert!(matches!(e, MessagingError::HubUnavailable(_)), "{e:?}");
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Outer {}
 message_type!(Outer, "local.Outer");
 impl Command for Outer {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Inner {}
 message_type!(Inner, "local.Inner");
 impl Command for Inner {

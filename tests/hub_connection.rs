@@ -1,5 +1,6 @@
 mod support;
 
+use snodra_messaging::MessageSchema;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -82,7 +83,7 @@ async fn registers_shared_query_types_apart() {
     hub.stop();
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 struct Watch {}
 snodra_messaging::message_type!(Watch, "t.Watch");
 impl snodra_messaging::SubscriptionQuery for Watch {
@@ -90,7 +91,7 @@ impl snodra_messaging::SubscriptionQuery for Watch {
     type Update = ();
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 struct SharedWatch {}
 snodra_messaging::message_type!(SharedWatch, "t.SharedWatch");
 impl snodra_messaging::SubscriptionQuery for SharedWatch {
@@ -98,7 +99,7 @@ impl snodra_messaging::SubscriptionQuery for SharedWatch {
     type Update = ();
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
 struct Lookup {}
 snodra_messaging::message_type!(Lookup, "t.Lookup");
 impl snodra_messaging::Query for Lookup {

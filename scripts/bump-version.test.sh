@@ -44,7 +44,9 @@ for m in Cargo.toml crates/*/Cargo.toml; do
 done
 # And the add-ons name the core through the workspace, never with a version of their own.
 for m in crates/*/Cargo.toml; do
-  if grep -E '^snodra-messaging = ' "$m" | grep -v 'workspace = true' | grep -q .; then
+  # The macro crate's tests run against the core by path, without a version, as a dev-dependency:
+  # cargo leaves that out of the published manifest, so the cycle never reaches the registry.
+  if grep -E '^snodra-messaging = ' "$m" | grep -v 'workspace = true' | grep -v '{ path = "\.\./\.\." }' | grep -q .; then
     fail "$m names the core without the workspace"
   else
     echo "ok   $m names the core through the workspace"

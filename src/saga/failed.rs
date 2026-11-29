@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::message_type;
+use crate::schema::MessageSchema;
 use crate::types::Event;
 
 /// What the dispatch relay tells a saga when a command it recorded could not be delivered or
@@ -12,7 +13,7 @@ use crate::types::Event;
 /// which the runtime routes by `saga_id`; unhandled, it is logged at error and
 /// counted. `idempotency_key` is the failed command's `<sagaId>:<seq>`, `command_type` its wire
 /// type name. The JSON field names are the fields' names in camelCase.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SagaCommandFailed {
     pub saga_id: String,
@@ -27,7 +28,7 @@ impl Event for SagaCommandFailed {}
 /// Why a command failed (the retry taxonomy): the permanent kinds at
 /// once, [`Exhausted`](Self::Exhausted) after the transient retries. Serialised by name
 /// (`NO_HANDLER`, `EXHAUSTED`, ...).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FailureReason {
     /// Nobody handles the command type.

@@ -5,6 +5,9 @@
 //! in-memory [`event_store::memory`] for tests), same records in the message store (an add-on:
 //! `snodra-messaging-mongo` or `snodra-messaging-sqlx` for PostgreSQL and MySQL; the
 //! in-memory [`store::memory`] for tests). See README.md.
+// The derive's output names this crate as `::snodra_messaging`, also inside it.
+extern crate self as snodra_messaging;
+
 pub mod app;
 pub mod codec;
 pub mod config;
@@ -20,6 +23,7 @@ pub mod processors;
 pub mod proto;
 pub mod retry;
 pub mod saga;
+pub mod schema;
 pub mod security;
 pub mod store;
 #[cfg(feature = "testing")]
@@ -38,5 +42,7 @@ pub use hub::{EventContext, QueryUpdateEmitter, SendOptions, StreamOptions, Subs
 pub use identity::{Guard, Identity};
 pub use retry::RetryPolicy;
 pub use saga::{FailureReason, SagaCommandFailed, SagaContext, SagaDefinition};
+/// The trait and the derive of the same name: the JSON Schema of a message type ([`schema`]).
+pub use schema::MessageSchema;
 pub use security::{HubOAuth2, HubTls, SecretString};
 pub use types::{Command, Event, MessageType, Query, StreamingQuery, SubscriptionQuery};

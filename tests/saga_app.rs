@@ -13,6 +13,7 @@ use mongodb::bson::{Document, doc};
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::external::{ExternalRecord, IdempotencyKey, IngressResult, TranslatedEvent};
 use snodra_messaging::saga::store::SagaDocument;
 use snodra_messaging::saga::{EventOutcome, ExternalOutcome};
@@ -33,7 +34,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct Shouted {
     job_id: String,
@@ -42,7 +43,7 @@ struct Shouted {
 message_type!(Shouted, "app.Shouted");
 impl Event for Shouted {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct BannerPrinted {
     job_id: String,
@@ -50,7 +51,7 @@ struct BannerPrinted {
 message_type!(BannerPrinted, "app.BannerPrinted");
 impl Event for BannerPrinted {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct BannerFailed {
     job_id: String,
@@ -59,7 +60,7 @@ struct BannerFailed {
 message_type!(BannerFailed, "app.BannerFailed");
 impl Event for BannerFailed {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 struct PrintBanner {
     job_id: String,
@@ -70,7 +71,7 @@ impl Command for PrintBanner {
     type Reply = ();
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, MessageSchema)]
 #[serde(default, rename_all = "camelCase")]
 struct Banner {
     job_id: Option<String>,

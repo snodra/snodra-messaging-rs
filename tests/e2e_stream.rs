@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::StreamOptions;
 use snodra_messaging::{Config, MessagingError, SnodraMessaging, StreamingQuery, message_type};
 use support::containers::{HubContainer, HubOptions, hub_with};
@@ -26,12 +27,12 @@ macro_rules! require_docker {
 }
 
 /// `rows` rows, each after `delay_ms` (the first at once).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Export {
     rows: u32,
     delay_ms: u64,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 struct Row {
     i: u32,
     instance: String,

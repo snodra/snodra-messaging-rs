@@ -13,6 +13,7 @@ use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::proto::{ProcessorState, ProcessorStatus};
 use snodra_messaging::{Config, Event, SnodraMessaging, SnodraMessagingBuilder, message_type};
 use support::fake_hub::FakeHub;
@@ -27,7 +28,7 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Ticked {
     n: u32,
 }

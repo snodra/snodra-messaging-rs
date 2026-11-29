@@ -10,6 +10,7 @@ use super::filters::EventFilter;
 use super::records::{EventRecord, EventSummary};
 use crate::error::MessagingError;
 use crate::event_store::{MAX_POSITION_BYTES, MAX_SEGMENT_BYTES};
+use crate::schema::{Described, MessageSchema, Refusal, SchemaContext};
 use crate::types::{Query, StreamingQuery};
 
 /// The query type of [`SearchRequest`].
@@ -285,7 +286,7 @@ pub fn quoted(s: &str) -> String {
 // ---- snodra.events.Search -----------------------------------------------------------------------
 
 /// `snodra.events.Search`: one page of a search, newest first.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     /// The source searched; absent or empty: the browser's first.
@@ -310,7 +311,7 @@ pub struct SearchRequest {
 }
 
 /// Why a search page ended before every segment reached its lower bound.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum StoppedBy {
     Limit,
@@ -319,7 +320,7 @@ pub enum StoppedBy {
 }
 
 /// The answer of `snodra.events.Search`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
     pub source: String,
@@ -347,7 +348,7 @@ impl Query for SearchRequest {
 
 /// `snodra.events.Get`: one event, every header, and its payload when asked for. Check
 /// [`place`](Self::place) before reading.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetRequest {
     /// Absent or empty: the browser's first source.
@@ -388,17 +389,17 @@ impl Query for GetRequest {
 // ---- snodra.events.Sources ----------------------------------------------------------------------
 
 /// `snodra.events.Sources`: the sources the browser reads, `{}`.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 pub struct SourcesRequest {}
 
 /// The answer of `snodra.events.Sources`: every source the browser reads, the default first.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 pub struct SourcesView {
     pub sources: Vec<SourceView>,
 }
 
 /// One source and its segments.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceView {
     pub source: String,
@@ -410,7 +411,7 @@ pub struct SourceView {
 }
 
 /// The positions a segment holds now.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentBounds {
     pub segment: String,
@@ -428,7 +429,7 @@ impl Query for SourcesRequest {
 // ---- snodra.events.Lag --------------------------------------------------------------------------
 
 /// `snodra.events.Lag`: every subscription with a committed position on a source, live or not.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LagRequest {
     /// Absent or empty: the browser's first source.
@@ -437,7 +438,7 @@ pub struct LagRequest {
 }
 
 /// The answer of `snodra.events.Lag`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LagView {
     pub source: String,
@@ -451,7 +452,7 @@ pub struct LagView {
 }
 
 /// One subscription (`<service>.<processor>`) of the source.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionLag {
     pub subscription: String,
@@ -466,7 +467,7 @@ pub struct SubscriptionLag {
 }
 
 /// One segment of a subscription.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentLag {
     pub segment: String,
@@ -486,7 +487,7 @@ impl Query for LagRequest {
 // ---- snodra.events.Tail -------------------------------------------------------------------------
 
 /// `snodra.events.Tail` (a streaming query): the events appended from now on, as they come.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TailRequest {
     /// Absent or empty: the browser's first source.
@@ -503,7 +504,9 @@ pub struct TailRequest {
     pub max_duration_ms: Option<u64>,
 }
 
-/// One part of a tail: `start` first, then `record`s and `heartbeat`s, `end` last.
+/// One part of a tail: `start` first, then `record`s and `heartbeat`s, `end` last. Its schema is
+/// written by hand: serde writes the variant as a one-key object, which the derive refuses as
+/// polymorphic.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TailEvent {
@@ -518,7 +521,7 @@ pub enum TailEvent {
     End(TailEnd),
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TailStart {
     pub source: String,
@@ -528,20 +531,20 @@ pub struct TailStart {
     pub ends_at_ms: i64,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Heartbeat {
     pub now_ms: i64,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TailEnd {
     pub reason: EndReason,
 }
 
 /// Why a tail ended.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, MessageSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum EndReason {
     /// It lasted its maximum duration.
@@ -552,6 +555,32 @@ pub enum EndReason {
     Shutdown,
     /// The browser failed while reading.
     Failed,
+}
+
+impl MessageSchema for TailEvent {
+    fn describe(cx: &mut SchemaContext) -> Result<Described, Refusal> {
+        let part = |cx: &mut SchemaContext, key: &str, value: serde_json::Value| {
+            let _ = cx;
+            serde_json::json!({
+                "type": "object",
+                "properties": {key: value},
+                "required": [key]
+            })
+        };
+        // The parts sit in `oneOf` (level 2), as one-key objects (3), their value one level deeper.
+        let start = cx.child::<TailStart>(4)?;
+        let record = cx.child::<EventSummary>(4)?;
+        let heartbeat = cx.child::<Heartbeat>(4)?;
+        let end = cx.child::<TailEnd>(4)?;
+        Ok(Described::from_schema(serde_json::json!({
+            "oneOf": [
+                part(cx, "start", start),
+                part(cx, "record", record),
+                part(cx, "heartbeat", heartbeat),
+                part(cx, "end", end)
+            ]
+        })))
+    }
 }
 
 crate::message_type!(TailRequest, "snodra.events.Tail");

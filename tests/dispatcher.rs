@@ -5,16 +5,17 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{Dispatcher, HandlerRegistry};
 use snodra_messaging::identity::{Guard, IdentityResolver};
 use snodra_messaging::proto::{ErrorCode, Request, RequestKind, reply};
 use snodra_messaging::{Command, MessageContext, MessagingError, Query, message_type};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {
     text: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Pong {
     echoed: String,
 }
@@ -23,18 +24,18 @@ impl Command for Ping {
     type Reply = Pong;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Nop {}
 message_type!(Nop, "t.Nop");
 impl Command for Nop {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Count {
     name: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Total {
     n: u64,
 }
@@ -43,44 +44,44 @@ impl Query for Count {
     type Reply = Total;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Boom {}
 message_type!(Boom, "t.Boom");
 impl Command for Boom {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Panicky {}
 message_type!(Panicky, "t.Panicky");
 impl Command for Panicky {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Secret {}
 message_type!(Secret, "t.Secret");
 impl Command for Secret {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Nested {}
 message_type!(Nested, "t.Nested");
 impl Command for Nested {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Maybe {}
 message_type!(Maybe, "t.Maybe");
 impl Query for Maybe {
     type Reply = Option<Pong>;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Introspect {}
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, MessageSchema)]
 struct Seen {
     correlation_id: String,
     current_message_id: String,
@@ -454,7 +455,7 @@ fn registry_lists_types_sorted() {
     assert!(r.event_types().is_empty());
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Search {
     term: String,
 }

@@ -1,0 +1,30 @@
+[package]
+name = "snodra-messaging-macros"
+version.workspace = true
+edition = "2024"
+rust-version = "1.99"
+description = "Snodra messaging: #[derive(MessageSchema)], the JSON Schema of a message type (re-exported by snodra-messaging; depend on that crate)"
+license = "Apache-2.0"
+repository = "https://github.com/snodra/snodra-messaging-rs"
+homepage = "https://snodra.damoreira.com/"
+documentation = "https://docs.rs/snodra-messaging-macros"
+keywords = ["messaging","derive","json-schema","macros"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["derive"] }
+quote = "1"
+proc-macro2 = "1"
+
+[dev-dependencies]
+# The derive's output names the core crate, so its tests run against it. The path has no version:
+# cargo leaves such a dev-dependency out of the published manifest, which keeps the cycle (the core
+# depends on this crate) out of the registry.
+snodra-messaging = { path = "../.." }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+chrono = { version = "0.4.45", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }

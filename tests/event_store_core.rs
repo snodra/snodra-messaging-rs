@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::event_store::{Capability, EventStore, OutgoingEvent, SubscriptionSpec};
 use snodra_messaging::events::{
@@ -26,7 +27,7 @@ use snodra_messaging::{Config, Event, SnodraMessaging, message_type};
 use support::event_store::Log;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, MessageSchema)]
 struct Noted {
     note: String,
 }

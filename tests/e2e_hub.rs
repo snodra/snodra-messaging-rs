@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::SendOptions;
 use snodra_messaging::identity::Guard;
 use snodra_messaging::{Command, Config, Event, MessagingError, SnodraMessaging, message_type};
@@ -13,11 +14,11 @@ use tokio::sync::mpsc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {
     text: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Pong {
     echoed: String,
 }
@@ -26,7 +27,7 @@ impl Command for Ping {
     type Reply = Pong;
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, MessageSchema)]
 struct Happened {
     text: String,
     at: DateTime<Utc>,
@@ -34,14 +35,14 @@ struct Happened {
 message_type!(Happened, "t.Happened");
 impl Event for Happened {}
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Nobody {}
 message_type!(Nobody, "t.Nobody");
 impl Command for Nobody {
     type Reply = ();
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Secret {}
 message_type!(Secret, "t.Secret");
 impl Command for Secret {
@@ -417,7 +418,7 @@ async fn shutdown_is_prompt() {
     );
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Stall {}
 message_type!(Stall, "t.Stall");
 impl Command for Stall {
@@ -488,14 +489,14 @@ async fn shutdown_fails_outgoing_requests_in_flight_with_hub_connection_lost() {
     b.shutdown().await;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Drain {}
 message_type!(Drain, "t.Drain");
 impl Command for Drain {
     type Reply = String;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Who {}
 message_type!(Who, "t.Who");
 impl Command for Who {

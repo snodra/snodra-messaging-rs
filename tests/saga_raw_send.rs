@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::context::CURRENT;
 use snodra_messaging::hub::{
     HandlerRegistry, HubConnection, HubSettings, Inbound, SendOptions, Sender, SenderSettings,
@@ -20,7 +21,7 @@ use snodra_messaging::{Command, Guard, MessageContext, MessagingError, RetryPoli
 use support::fake_hub::FakeHub;
 use tokio::sync::mpsc;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Ping {
     text: String,
 }

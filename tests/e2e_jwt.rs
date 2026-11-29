@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use snodra_messaging::MessageSchema;
 use snodra_messaging::hub::{
     HubConnection, HubSettings, Inbound, RegisteredTypes, SendOptions, Sender, TokenProvider,
 };
@@ -34,11 +35,11 @@ macro_rules! require_docker {
     };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct GetInvoice {
     id: u32,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, MessageSchema)]
 struct Invoice {
     id: u32,
     owner: String,
@@ -48,7 +49,7 @@ impl Query for GetInvoice {
     type Reply = Invoice;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct ListItems {}
 message_type!(ListItems, "inventory.ListItems");
 impl Query for ListItems {

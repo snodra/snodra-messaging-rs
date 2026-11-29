@@ -3841,6 +3841,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "snodra-messaging-kafka",
+ "snodra-messaging-macros",
  "snodra-messaging-mongo",
  "testcontainers",
  "testcontainers-modules",
@@ -3874,6 +3875,20 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "snodra-messaging-macros"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "snodra-messaging",
+ "syn 2.0.119",
  "uuid",
 ]
 
