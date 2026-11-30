@@ -69,7 +69,7 @@ The library needs **Snodra Server 0.8 or later**: the hub's schema catalogue is 
 `Register` without contracts, which this library declares for every handled command and query type and every
 consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
 the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
-(`SNODRA_SERVER_IMAGE`).
+(`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
 
 Every request carries its version and the response version it expects (`snodra-schema-version` and
 `snodra-response-schema-version`), and every published event carries `snodra-schema-version`. A consumer
