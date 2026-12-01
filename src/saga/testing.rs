@@ -626,13 +626,15 @@ impl SagaRepository for InMemorySagaStore {
         value: &'a str,
     ) -> BoxFuture<'a, Result<Vec<SagaDocument>, StoreError>> {
         let wanted = Association::new(key, value);
-        ready(Ok(self
+        let mut live: Vec<SagaDocument> = self
             .data()
             .sagas
             .iter()
             .filter(|s| s.type_name == type_name && !s.ended && s.associations.contains(&wanted))
             .cloned()
-            .collect()))
+            .collect();
+        live.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+        ready(Ok(live))
     }
 
     fn insert<'a>(

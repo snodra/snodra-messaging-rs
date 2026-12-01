@@ -109,7 +109,7 @@ impl SagaRepository for MemorySagas {
         value: &'a str,
     ) -> BoxFuture<'a, Result<Vec<SagaDocument>, StoreError>> {
         ready(self.tx(tx, |data, tx| {
-            Ok(data
+            let mut live: Vec<SagaDocument> = data
                 .sagas
                 .values(tx.map(|t| &t.sagas))
                 .into_iter()
@@ -119,7 +119,9 @@ impl SagaRepository for MemorySagas {
                         && s.associations.iter().any(|a| a.k == key && a.v == value)
                 })
                 .cloned()
-                .collect())
+                .collect();
+            live.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+            Ok(live)
         }))
     }
 

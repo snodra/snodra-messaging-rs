@@ -1812,6 +1812,43 @@ pub async fn saga_ports_round_trip(store: &dyn MessageStore) {
         None
     );
 
+    // The live instances of one association come oldest first: by creation time, then by id
+    // (ids chosen against the creation order, two created at once), on a type of their own.
+    let shared = format!("o-{}", uuid::Uuid::new_v4().simple());
+    let ordered_type = format!("{type_name}Ordered");
+    let instance = |prefix: &str, created_at_ms: i64| SagaDocument {
+        id: format!("{prefix}-{}", uuid::Uuid::new_v4().simple()),
+        type_name: ordered_type.clone(),
+        associations: vec![Association::new("orderId", &shared)],
+        start_key: None,
+        created_at_ms,
+        updated_at_ms: created_at_ms,
+        ..saga.clone()
+    };
+    let oldest = instance("3", now - 2_000);
+    let tied_first = instance("1", now - 1_000);
+    let tied_second = instance("2", now - 1_000);
+    let mut tx = txs.begin().await.expect("begin");
+    for s in [&tied_second, &oldest, &tied_first] {
+        sagas.sagas.insert(&mut tx, s).await.expect("insert");
+    }
+    txs.commit(&mut tx).await.expect("commit");
+    let mut tx = txs.begin().await.expect("begin");
+    let found: Vec<String> = sagas
+        .sagas
+        .find_live(&mut tx, &ordered_type, "orderId", &shared)
+        .await
+        .expect("find_live")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    txs.abort(&mut tx).await;
+    assert_eq!(
+        found,
+        [oldest.id, tied_first.id, tied_second.id],
+        "oldest first, then by id"
+    );
+
     // Dispatch entries, deadlines, failures and markers.
     let dispatch = SagaDispatchDocument {
         id: format!("{}:1000", saga.id),

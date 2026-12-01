@@ -123,6 +123,7 @@ impl SagaRepository for MongoSagaStore {
                     "ended": false,
                     "associations": { "$elemMatch": { "k": key, "v": value } },
                 })
+                .sort(doc! { "createdAt": 1, "_id": 1 })
                 .session(&mut *session)
                 .await
                 .store()?;

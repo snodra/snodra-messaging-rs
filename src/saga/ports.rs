@@ -30,7 +30,8 @@ pub trait SagaRepository: Send + Sync {
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<SagaDocument>, StoreError>>;
 
-    /// The live (not ended) instances of `type_name` associated with `key = value`.
+    /// The live (not ended) instances of `type_name` associated with `key = value`, oldest
+    /// first: by `created_at`, then by id. An event's matched instances run in this order.
     fn find_live<'a>(
         &'a self,
         tx: &'a mut Tx,
