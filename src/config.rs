@@ -383,7 +383,8 @@ impl Config {
     /// `SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS`,
     /// `SNODRA_SAGAS_RELAY_LEASE_MS`, `SNODRA_SAGAS_RELAY_MAX_ATTEMPTS`,
     /// `SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS`, `SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS`,
-    /// `SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, `SNODRA_DEADLINES_POLL_INTERVAL_MS`, `SNODRA_DEADLINES_LEASE_MS`,
+    /// `SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, `SNODRA_DEADLINES_POLL_INTERVAL_MS`,
+    /// `SNODRA_DEADLINES_LEASE_MS`,
     /// `SNODRA_DEADLINES_RETENTION_MS`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`,
     /// `SNODRA_EXTERNAL_CALLS_RETENTION_MS`.
     /// `SNODRA_SERVER_RETRY_ENABLED=true` sets `hub_retry` to the
@@ -660,8 +661,10 @@ impl Config {
     }
 
     /// Rejects what cannot work: an empty service name, a blank `events_subscription_prefix`, an
-    /// outbox or idempotency retention under 1 s, an outbox lease not longer than a send (45 s), a `hub_address` that names no hub (or a
-    /// malformed `dns:///` target), a zero `reconnect_backoff_max`, a zero `reconnect_backoff_min` or one above the max, a zero `hub_status_interval`, `jwks_url` without `issuer`,
+    /// outbox or idempotency retention under 1 s, an outbox lease not longer than a send (45 s),
+    /// a `hub_address` that names no hub (or a malformed `dns:///` target), a zero
+    /// `reconnect_backoff_max`, a zero `reconnect_backoff_min` or one above the max, a zero
+    /// `hub_status_interval`, `jwks_url` without `issuer`,
     /// `max_concurrent_handlers` 0, an invalid `hub_retry` policy, a zero
     /// `hub_stream_credit_timeout`, a zero `hub_max_subscriptions`, a `hub_token_file` that cannot
     /// be read, a `hub_tls` CA file that cannot be read or holds no certificate, an empty
