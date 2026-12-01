@@ -349,6 +349,41 @@ async fn through_the_hub_no_handler_is_transient_locally_it_is_permanent() {
     assert!(message.contains("t.Nobody"), "{message}");
 }
 
+/// An error code this library does not know, answered to a saga's command, is the handler's
+/// failure: permanent `FAILED` after one send, never retried.
+#[tokio::test]
+async fn an_unknown_error_code_answered_to_a_saga_command_is_a_permanent_failure() {
+    let hub = FakeHub::start().await;
+    hub.set_responder(|req| {
+        Some(ServerMessage {
+            message: Some(server_message::Message::Error(proto::Error {
+                request_id: req.id.clone(),
+                code: 4242,
+                message: "a code from the future".into(),
+                details: vec![],
+            })),
+        })
+    })
+    .await;
+    let sender = sender(&hub, quick()).await;
+    let first = LocalFirstSender::new(Arc::new(HandlerRegistry::new()), sender);
+
+    let outcome = first
+        .send_raw(
+            "t.Elsewhere",
+            PAYLOAD.to_vec(),
+            with_headers(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
+        .await;
+
+    let RawOutcome::Permanent(FailureReason::Failed, message) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(message.contains("a code from the future"), "{message}");
+    assert_eq!(hub.requests().await.len(), 1, "sent once");
+}
+
 /// A service without a hub (`SNODRA_SERVER_ENABLED=false`) has no other service to wait for: a
 /// command none of its own handlers takes is a permanent `NO_HANDLER`, sent to no hub.
 #[tokio::test]

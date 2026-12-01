@@ -1178,6 +1178,8 @@ mod tests {
         publish_fails: AtomicBool,
         publish_hangs: AtomicBool,
         published_at: Mutex<Vec<tokio::time::Instant>>,
+        /// The positions acknowledged, by every subscription.
+        acked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Scripted {
@@ -1188,6 +1190,7 @@ mod tests {
                 publish_fails: AtomicBool::new(true),
                 publish_hangs: AtomicBool::new(false),
                 published_at: Mutex::default(),
+                acked: Arc::default(),
             })
         }
     }
@@ -1231,9 +1234,11 @@ mod tests {
                 .unwrap()
                 .push(tokio::time::Instant::now());
             let script = self.scripts.lock().unwrap().pop_front().unwrap_or_default();
+            let acked = Arc::clone(&self.acked);
             Box::pin(async move {
                 Ok(Box::new(Played {
                     turns: script.into(),
+                    acked,
                 }) as Box<dyn Subscription>)
             })
         }
@@ -1250,6 +1255,7 @@ mod tests {
 
     struct Played {
         turns: std::collections::VecDeque<Turn>,
+        acked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Subscription for Played {
@@ -1271,7 +1277,8 @@ mod tests {
                 }
             })
         }
-        fn ack(&mut self, _: &str, _: &str) -> Result<(), EventStoreError> {
+        fn ack(&mut self, _: &str, position: &str) -> Result<(), EventStoreError> {
+            self.acked.lock().unwrap().push(position.to_string());
             Ok(())
         }
         fn redeliver(&mut self, _: &str, _: &str) -> Result<(), EventStoreError> {
@@ -1337,6 +1344,163 @@ mod tests {
         let consumer =
             EventConsumer::controlled(settings, dispatcher, monitor, Arc::clone(&control)).unwrap();
         (consumer, control)
+    }
+
+    /// A saga stage interested in `t.Happened` that fails every time, counting its calls.
+    #[derive(Default)]
+    struct FailingSagas {
+        calls: std::sync::atomic::AtomicU32,
+    }
+
+    impl super::super::SagaStage for FailingSagas {
+        fn interested(&self, type_name: &str) -> bool {
+            type_name == "t.Happened"
+        }
+
+        fn process<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a [u8],
+            _: &'a MessageContext,
+        ) -> BoxFuture<'a, Result<bool, MessagingError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(MessagingError::Storage("the saga store is down".into())) })
+        }
+    }
+
+    /// A `default` consumer of `events` in mode `collection` on `store`, three attempts per
+    /// record, whose one handler succeeds (counted in `runs`) and whose saga stage is `sagas`.
+    fn saga_consumer(
+        events: &Arc<Scripted>,
+        store: &Arc<crate::store::memory::MemoryStore>,
+        sagas: &Arc<FailingSagas>,
+        runs: &Arc<std::sync::atomic::AtomicU32>,
+    ) -> Arc<EventConsumer> {
+        let events: Arc<dyn EventStore> = Arc::clone(events) as Arc<dyn EventStore>;
+        let mut registry = crate::hub::HandlerRegistry::new();
+        let counted = Arc::clone(runs);
+        registry.event::<Happened, _, _>(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        });
+        let message_store: Arc<dyn crate::store::MessageStore> = Arc::clone(store) as _;
+        let dispatcher = Arc::new(LocalEventDispatcher::new(
+            Some(Arc::clone(&message_store)),
+            Arc::new(registry),
+            Arc::clone(sagas) as Arc<dyn super::super::SagaStage>,
+        ));
+        let settings = ProcessorSettings {
+            name: "default".into(),
+            subscription: SubscriptionSpec {
+                name: "svc.default".into(),
+                source: "snodra.events".into(),
+            },
+            events: Arc::clone(&events),
+            max_attempts: 3,
+            backoff: Duration::from_millis(10),
+            dead_letter_mode: DeadLetterMode::Collection,
+            dead_letter_retention: Duration::from_secs(60),
+            dead_letters: Some(message_store.dead_letters()),
+            metrics: Metrics::global(),
+        };
+        let monitor = Arc::new(ProcessorMonitor::new(
+            "default",
+            &settings.subscription,
+            &events,
+            DeadLetterMode::Collection,
+            vec!["t.Happened".into()],
+        ));
+        let control = Arc::new(ConsumerControl::new(Arc::clone(&events)));
+        EventConsumer::controlled(settings, dispatcher, monitor, control).unwrap()
+    }
+
+    async fn letters(store: &crate::store::memory::MemoryStore) -> u64 {
+        use crate::store::MessageStore;
+        store.dead_letters().count(None).await.unwrap()
+    }
+
+    /// A saga stage that fails on every one of the consumer's attempts is given up: logged,
+    /// counted as a failed record and acknowledged, with no dead letter (the handlers' stage
+    /// is done; a letter would have nothing to retry).
+    #[tokio::test(start_paused = true)]
+    async fn a_saga_stage_that_keeps_failing_is_given_up_after_the_consumers_attempts() {
+        let events = Scripted::new(vec![vec![Turn::Assigned(&["0"]), Turn::Deliver("1")]]);
+        let store = Arc::new(crate::store::memory::MemoryStore::new());
+        let sagas = Arc::new(FailingSagas::default());
+        let runs = Arc::default();
+        let consumer = saga_consumer(&events, &store, &sagas, &runs);
+        let monitor = consumer.monitor();
+        let cancel = CancellationToken::new();
+        let task = consumer.start(cancel.clone());
+        eventually("the record to be acknowledged", || {
+            events.acked.lock().unwrap().contains(&"1".to_string())
+        })
+        .await;
+        assert_eq!(
+            sagas.calls.load(Ordering::SeqCst),
+            3,
+            "the consumer's attempts"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the handler ran once");
+        assert_eq!(letters(&store).await, 0, "no dead letter");
+        let status = monitor.status();
+        assert_eq!(status.failed_total, 1);
+        assert!(
+            status.last_error.contains("the saga store is down"),
+            "{}",
+            status.last_error
+        );
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    /// A record parked SEQUENCED behind an earlier letter of its key still reaches the sagas;
+    /// when their stage keeps failing it is given up, and the record stays parked.
+    #[tokio::test(start_paused = true)]
+    async fn a_sequenced_record_whose_saga_stage_keeps_failing_is_still_parked() {
+        let store = Arc::new(crate::store::memory::MemoryStore::new());
+        {
+            use crate::store::MessageStore;
+            let head = park(
+                DeadLetterRecord {
+                    processor: "default".into(),
+                    source: "snodra.events".into(),
+                    segment: "0".into(),
+                    position: "0".into(),
+                    key: Some("k".into()),
+                    headers: delivery().headers,
+                    payload: b"{}".to_vec(),
+                },
+                DeadLetterReason::HandlerFailed,
+                DeadLetterError::new("Storage", "down"),
+                None,
+                1,
+                now_ms(),
+                Duration::from_secs(60),
+            );
+            store.dead_letters().park(&head).await.unwrap();
+        }
+        let events = Scripted::new(vec![vec![Turn::Assigned(&["0"]), Turn::Deliver("1")]]);
+        let sagas = Arc::new(FailingSagas::default());
+        let runs = Arc::default();
+        let consumer = saga_consumer(&events, &store, &sagas, &runs);
+        let monitor = consumer.monitor();
+        let cancel = CancellationToken::new();
+        let task = consumer.start(cancel.clone());
+        eventually("the record to be acknowledged", || {
+            events.acked.lock().unwrap().contains(&"1".to_string())
+        })
+        .await;
+        assert_eq!(letters(&store).await, 2, "parked behind the head");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "the handlers wait");
+        assert_eq!(
+            sagas.calls.load(Ordering::SeqCst),
+            3,
+            "the consumer's attempts"
+        );
+        assert_eq!(monitor.status().failed_total, 1);
+        cancel.cancel();
+        task.await.unwrap();
     }
 
     async fn eventually(what: &str, check: impl Fn() -> bool) {
