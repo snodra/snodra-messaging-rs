@@ -33,9 +33,9 @@ use crate::saga::Clock;
 use crate::store::{OutboxEntry, OutboxStore};
 use crate::time::{after, now_ms, rfc3339};
 
-/// The most one publish takes: one still unanswered then counts as failed. The outbox lease
-/// must be longer.
-pub const OUTBOX_SEND_TIMEOUT: Duration = Duration::from_secs(40);
+/// The most one publish takes (45 s): one still unanswered then counts as failed. The outbox
+/// lease (`SNODRA_OUTBOX_LEASE_MS`) must be longer.
+pub const OUTBOX_SEND_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// What an [`OutboxPublisher`] relays, where to and how (`Config`'s `outbox_*` and events
 /// settings, [`From<&Config>`]).

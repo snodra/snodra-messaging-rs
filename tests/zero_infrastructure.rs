@@ -110,6 +110,49 @@ async fn a_service_runs_on_the_in_memory_stores() {
     app.shutdown().await;
 }
 
+/// Every processor's subscription is `<prefix>.<processor>`, `default` included: the prefix is
+/// `events_subscription_prefix` (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`) when set, else the
+/// service name, as before.
+#[tokio::test]
+async fn the_subscription_prefix_names_the_subscriptions() {
+    async fn subscriptions(prefix: Option<&str>) -> Vec<(String, String)> {
+        let stores = InMemoryStores::new();
+        let mut config = stores.config("orders-service");
+        config.events_subscription_prefix = prefix.map(str::to_string);
+        let app = stores
+            .install(SnodraMessaging::builder(config).await.unwrap())
+            .event::<OrderPlaced, _, _>(|_, _| async { Ok(()) })
+            .event_in::<OrderPlaced, _, _>("billing", |_, _| async { Ok(()) })
+            .start()
+            .await
+            .unwrap();
+        let mut names: Vec<(String, String)> = app
+            .processors()
+            .into_iter()
+            .map(|p| (p.name, p.subscription))
+            .collect();
+        names.sort();
+        app.shutdown().await;
+        names
+    }
+    let pair = |p: &str, s: &str| (p.to_string(), s.to_string());
+    assert_eq!(
+        subscriptions(None).await,
+        [
+            pair("billing", "orders-service.billing"),
+            pair("default", "orders-service.default"),
+        ],
+        "unset: the service name"
+    );
+    assert_eq!(
+        subscriptions(Some("orders-v2")).await,
+        [
+            pair("billing", "orders-v2.billing"),
+            pair("default", "orders-v2.default"),
+        ]
+    );
+}
+
 /// Waiting for what never comes ends with an error naming it, after the time given.
 #[tokio::test(start_paused = true)]
 async fn waiting_for_what_never_comes_ends() {

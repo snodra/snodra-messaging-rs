@@ -242,3 +242,27 @@ pub(crate) async fn ensure_indexes(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The TTL indexes take the service's retentions, `SNODRA_OUTBOX_RETENTION_MS` and
+    /// `SNODRA_IDEMPOTENCY_RETENTION_MS` included; unset, they are the defaults.
+    #[test]
+    fn the_retentions_are_the_configs() {
+        let mut config = Config::new("orders-service", "static://hub:7000");
+        assert_eq!(
+            MongoIndexSettings::from(&config),
+            MongoIndexSettings::default()
+        );
+        config.outbox_retention = Duration::from_secs(3600);
+        config.idempotency_retention = Duration::from_secs(2 * 86_400);
+        let settings = MongoIndexSettings::from(&config);
+        assert_eq!(settings.outbox_retention, Duration::from_secs(3600));
+        assert_eq!(
+            settings.idempotency_retention,
+            Duration::from_secs(2 * 86_400)
+        );
+    }
+}

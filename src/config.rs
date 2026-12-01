@@ -59,7 +59,8 @@ impl DeadLetterMode {
 #[derive(Clone, Debug)]
 pub struct Config {
     /// Hub `Register.service_name`, event `source`, and the base of the event processors'
-    /// subscription names (`<service_name>.<processor>`, `default` included).
+    /// subscription names (`<service_name>.<processor>`, `default` included) unless
+    /// [`events_subscription_prefix`](Self::events_subscription_prefix) is set.
     pub service_name: String,
     /// This instance's id: its hub `Register.instance_id` and the `service.instance.id` the
     /// application gives its meter provider's resource. A fresh UUID per `Config`
@@ -152,6 +153,12 @@ pub struct Config {
     /// The event store's source the service publishes its events to and its processors read
     /// (`SNODRA_EVENTS_SOURCE`, default `snodra.events`).
     pub events_source: String,
+    /// The prefix of every event processor's subscription name
+    /// (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`): every processor, `default` included, subscribes as
+    /// `<prefix>.<processor>` (on Kafka its consumer group). `None` (the default): the service
+    /// name. Must not be blank ([`Config::validate`]). Changing it on a running deployment makes
+    /// new subscriptions, which start from the earliest position.
+    pub events_subscription_prefix: Option<String>,
     pub consumer_enabled: bool,
     pub consumer_max_attempts: u32,
     /// Where a record goes that an event processor cannot handle (`SNODRA_EVENTS_DEAD_LETTER_MODE`,
@@ -166,7 +173,7 @@ pub struct Config {
     pub outbox_max_attempts: u32,
     /// How long a batch the relay claims stays its own (`SNODRA_OUTBOX_LEASE_MS`, default 2 min):
     /// longer than one send can take ([`OUTBOX_SEND_TIMEOUT`](crate::events::OUTBOX_SEND_TIMEOUT),
-    /// 40 s; a startup error otherwise). The relay stops a batch before its lease could run out
+    /// 45 s; a startup error otherwise). The relay stops a batch before its lease could run out
     /// under a send, and its next claim renews what it still holds.
     pub outbox_lease: Duration,
     /// Whether `start()` prepares the message store's schema (`SNODRA_STORE_INIT_SCHEMA`, default
@@ -175,9 +182,14 @@ pub struct Config {
     pub store_init_schema: bool,
     /// The retentions (`outbox_retention`, `idempotency_retention`, `sagas_*_retention`,
     /// `deadlines_retention`, `external_calls_retention`) are the message store's to apply as it
-    /// can (the MongoDB add-on's TTL indexes, built from this config); the core only
-    /// reads `dead_letter_retention` (a letter's expiry).
+    /// can (the MongoDB add-on's TTL indexes and the SQL add-on's purge, both built from this
+    /// config); the core only reads `dead_letter_retention` (a letter's expiry). Each is at least
+    /// 1 s ([`Config::validate`]).
+    ///
+    /// How long a sent outbox entry is kept (`SNODRA_OUTBOX_RETENTION_MS`, default 7 d).
     pub outbox_retention: Duration,
+    /// How long a processed-event marker is kept (`SNODRA_IDEMPOTENCY_RETENTION_MS`, default
+    /// 30 d).
     pub idempotency_retention: Duration,
     /// When set (with `issuer`), forwarded tokens are verified and their callers are identities.
     /// Without it a forwarded token is never read: every caller is anonymous (the token is still
@@ -255,6 +267,7 @@ impl Config {
             hub_tls: None,
             hub_oauth2: None,
             events_source: crate::events::EVENTS_SOURCE.to_string(),
+            events_subscription_prefix: None,
             consumer_enabled: true,
             consumer_max_attempts: 5,
             dead_letter_mode: DeadLetterMode::Collection,
@@ -287,6 +300,14 @@ impl Config {
             external_calls_lease: Duration::from_secs(300),
             external_calls_retention: Duration::from_secs(30 * 86_400),
         }
+    }
+
+    /// The prefix of every event processor's subscription name:
+    /// [`events_subscription_prefix`](Self::events_subscription_prefix), else the service name.
+    pub fn subscription_prefix(&self) -> &str {
+        self.events_subscription_prefix
+            .as_deref()
+            .unwrap_or(&self.service_name)
     }
 
     /// The dispatch relay's settings: the `sagas_relay_*` fields, with fixed
@@ -333,9 +354,10 @@ impl Config {
     /// `SNODRA_RECONNECT_BACKOFF_MAX_MS`,
     /// `SNODRA_MAX_CONCURRENT_HANDLERS`, `SNODRA_CONSUMER_ENABLED`, `SNODRA_CONSUMER_MAX_ATTEMPTS`,
     /// `SNODRA_EVENTS_DEAD_LETTER_MODE` (`collection`, `event-store` or `log`),
-    /// `SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`,
+    /// `SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`, `SNODRA_EVENTS_SUBSCRIPTION_PREFIX`,
     /// `SNODRA_OUTBOX_ENABLED`, `SNODRA_OUTBOX_POLL_INTERVAL_MS`, `SNODRA_OUTBOX_BATCH_SIZE`,
-    /// `SNODRA_OUTBOX_MAX_ATTEMPTS`, `SNODRA_OUTBOX_LEASE_MS`, `SNODRA_STORE_INIT_SCHEMA`,
+    /// `SNODRA_OUTBOX_MAX_ATTEMPTS`, `SNODRA_OUTBOX_LEASE_MS`, `SNODRA_OUTBOX_RETENTION_MS`,
+    /// `SNODRA_IDEMPOTENCY_RETENTION_MS`, `SNODRA_STORE_INIT_SCHEMA`,
     /// `SNODRA_FORWARD_JWT`, `SNODRA_SERVER_LOAD_FACTOR`,
     /// `SNODRA_SERVER_TAGS` (`k=v,k=v`), `SNODRA_SERVER_PRIORITIES` (`type=n,type=n`),
     /// `SNODRA_SERVER_RETRY_ENABLED`, `SNODRA_SERVER_RETRY_MAX_ATTEMPTS`,
@@ -394,6 +416,8 @@ impl Config {
         if let Some(t) = optional("SNODRA_EVENTS_SOURCE") {
             c.events_source = t;
         }
+        c.events_subscription_prefix =
+            optional("SNODRA_EVENTS_SUBSCRIPTION_PREFIX").map(|v| v.trim().to_string());
         if let Some(v) = optional("SNODRA_SECURITY_ROLES_CLAIM") {
             c.security_roles_claim = v;
         }
@@ -555,6 +579,12 @@ impl Config {
         if let Some(v) = optional("SNODRA_OUTBOX_LEASE_MS") {
             c.outbox_lease = millis("SNODRA_OUTBOX_LEASE_MS", &v)?;
         }
+        if let Some(v) = optional("SNODRA_OUTBOX_RETENTION_MS") {
+            c.outbox_retention = millis("SNODRA_OUTBOX_RETENTION_MS", &v)?;
+        }
+        if let Some(v) = optional("SNODRA_IDEMPOTENCY_RETENTION_MS") {
+            c.idempotency_retention = millis("SNODRA_IDEMPOTENCY_RETENTION_MS", &v)?;
+        }
         if let Some(v) = optional("SNODRA_STORE_INIT_SCHEMA") {
             c.store_init_schema = flag("SNODRA_STORE_INIT_SCHEMA", &v)?;
         }
@@ -619,7 +649,8 @@ impl Config {
         Ok(c)
     }
 
-    /// Rejects what cannot work: an empty service name, a `hub_address` that names no hub (or a
+    /// Rejects what cannot work: an empty service name, a blank `events_subscription_prefix`, an
+    /// outbox or idempotency retention under 1 s, an outbox lease not longer than a send (45 s), a `hub_address` that names no hub (or a
     /// malformed `dns:///` target), a zero `reconnect_backoff_max`, a zero `reconnect_backoff_min` or one above the max, a zero `hub_status_interval`, `jwks_url` without `issuer`,
     /// `max_concurrent_handlers` 0, an invalid `hub_retry` policy, a zero
     /// `hub_stream_credit_timeout`, a zero `hub_max_subscriptions`, a `hub_token_file` that cannot
@@ -718,6 +749,34 @@ impl Config {
         if self.dead_letter_retention < Duration::from_secs(1) {
             return Err(MessagingError::InvalidMessage(
                 "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1 s"
+                    .into(),
+            ));
+        }
+        for (field, env, value) in [
+            (
+                "outbox_retention",
+                "SNODRA_OUTBOX_RETENTION_MS",
+                self.outbox_retention,
+            ),
+            (
+                "idempotency_retention",
+                "SNODRA_IDEMPOTENCY_RETENTION_MS",
+                self.idempotency_retention,
+            ),
+        ] {
+            if value < Duration::from_secs(1) {
+                return Err(MessagingError::InvalidMessage(format!(
+                    "{field} ({env}) must be at least 1000 ms (a TTL index counts in seconds)"
+                )));
+            }
+        }
+        if self
+            .events_subscription_prefix
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty())
+        {
+            return Err(MessagingError::InvalidMessage(
+                "events_subscription_prefix (SNODRA_EVENTS_SUBSCRIPTION_PREFIX) must not be blank"
                     .into(),
             ));
         }
@@ -2020,17 +2079,89 @@ mod tests {
     }
 
     #[test]
-    fn an_outbox_lease_not_longer_than_a_send_is_rejected() {
-        let e = try_from(&[("SNODRA_OUTBOX_LEASE_MS", "40000")])
-            .unwrap_err()
-            .to_string();
+    fn an_outbox_lease_at_or_below_45_seconds_is_refused() {
+        assert_eq!(crate::events::OUTBOX_SEND_TIMEOUT, Duration::from_secs(45));
+        for value in ["40000", "45000"] {
+            let e = try_from(&[("SNODRA_OUTBOX_LEASE_MS", value)])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("SNODRA_OUTBOX_LEASE_MS") && e.contains("45 s"),
+                "{value}: {e}"
+            );
+        }
+        assert_eq!(
+            from(&[("SNODRA_OUTBOX_LEASE_MS", "45001")]).outbox_lease,
+            Duration::from_millis(45_001)
+        );
+        let mut c = code_config();
+        c.outbox_lease = Duration::from_secs(45);
+        let e = c.validate().unwrap_err().to_string();
+        assert!(e.contains("SNODRA_OUTBOX_LEASE_MS"), "{e}");
+        c.outbox_lease = Duration::from_secs(46);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn outbox_and_idempotency_retention_are_read_from_env() {
+        // Defaults: 7 d and 30 d, in code and from the environment.
+        for c in [code_config(), from(&[])] {
+            assert_eq!(c.outbox_retention, Duration::from_secs(7 * 86_400));
+            assert_eq!(c.idempotency_retention, Duration::from_secs(30 * 86_400));
+        }
+        let c = from(&[
+            ("SNODRA_OUTBOX_RETENTION_MS", "3600000"),
+            ("SNODRA_IDEMPOTENCY_RETENTION_MS", " 1000 "),
+        ]);
+        assert_eq!(c.outbox_retention, Duration::from_secs(3600));
+        assert_eq!(c.idempotency_retention, Duration::from_secs(1));
+        // Zero, negative, under a second or not a number: a startup error naming the variable.
+        for name in [
+            "SNODRA_OUTBOX_RETENTION_MS",
+            "SNODRA_IDEMPOTENCY_RETENTION_MS",
+        ] {
+            for value in ["0", "-1", "999", "a week"] {
+                let e = try_from(&[(name, value)]).unwrap_err().to_string();
+                assert!(e.contains(name), "{name}={value}: {e}");
+            }
+        }
+        // Set in code, validate() checks them as well.
+        let mut c = code_config();
+        c.outbox_retention = Duration::ZERO;
+        let e = c.validate().unwrap_err().to_string();
         assert!(
-            e.contains("SNODRA_OUTBOX_LEASE_MS") && e.contains("40 s"),
+            e.contains("outbox_retention") && e.contains("SNODRA_OUTBOX_RETENTION_MS"),
             "{e}"
         );
         let mut c = code_config();
-        c.outbox_lease = Duration::from_secs(41);
-        assert!(c.validate().is_ok());
+        c.idempotency_retention = Duration::from_millis(500);
+        let e = c.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("idempotency_retention") && e.contains("SNODRA_IDEMPOTENCY_RETENTION_MS"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_subscription_prefix_is_read_from_env_and_never_blank() {
+        let c = from(&[]);
+        assert_eq!(c.events_subscription_prefix, None);
+        assert_eq!(c.subscription_prefix(), "svc", "unset: the service name");
+        let c = from(&[("SNODRA_EVENTS_SUBSCRIPTION_PREFIX", " orders-v2 ")]);
+        assert_eq!(c.events_subscription_prefix.as_deref(), Some("orders-v2"));
+        assert_eq!(c.subscription_prefix(), "orders-v2");
+        // Blank in the environment is unset, as for every variable.
+        let c = from(&[("SNODRA_EVENTS_SUBSCRIPTION_PREFIX", "  ")]);
+        assert_eq!(c.subscription_prefix(), "svc");
+        // Blank in code is refused, naming the setting.
+        let mut c = code_config();
+        c.events_subscription_prefix = Some(" ".into());
+        let e = c.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("events_subscription_prefix")
+                && e.contains("SNODRA_EVENTS_SUBSCRIPTION_PREFIX"),
+            "{e}"
+        );
     }
 
     /// A removed setting still set fails the configuration, one message naming every offender

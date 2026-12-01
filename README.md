@@ -33,7 +33,11 @@ them are indistinguishable in front of the server and on the event store.
   goes through the hub like another service's command (its call records are bound by `start()`), so with no hub yet it
   fails as never sent with `HubUnavailable` at its deadline and its handler does not run.
 - **Events** published through the outbox of a message store, never by a second write.
-- **Event processors** that are idempotent by construction: processed-event markers in the same store.
+- **Event processors** that are idempotent by construction: processed-event markers in the same store, each processor
+  in its own subscription `<prefix>.<processor>` (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, default the service name).
+- **Retentions** of what the message store keeps: sent outbox entries (`SNODRA_OUTBOX_RETENTION_MS`, 7 d) and
+  processed-event markers (`SNODRA_IDEMPOTENCY_RETENTION_MS`, 30 d), as for dead letters, sagas, deadlines and
+  external calls.
 - **Sagas** with associations, deadlines and a relay that retries commands.
 - **Stores are add-ons**: Kafka or RabbitMQ Streams for events, MongoDB or SQL (PostgreSQL, MySQL) for state.
 - **Conformance kits** for event stores and message stores, and an in-memory everything for tests.

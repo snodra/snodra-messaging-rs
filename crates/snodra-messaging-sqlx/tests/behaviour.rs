@@ -496,7 +496,8 @@ async fn schema(kind: Kind) {
     }
 }
 
-/// Every table's retention, nothing pending or live purged.
+/// Every table's retention, nothing pending or live purged; the outbox and idempotency retentions
+/// are the config's (`SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS`).
 async fn purge(kind: Kind) {
     let server = Server::of(kind).await;
     let (store, raw) = server.store().await;
@@ -505,6 +506,10 @@ async fn purge(kind: Kind) {
         .format("%Y-%m-%d %H:%M:%S%.3f")
         .to_string();
     let fresh = raw.at(&fresh_text);
+    let hour_ago_text = (chrono::Utc::now() - chrono::Duration::hours(1))
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
+    let hour_ago = raw.at(&hour_ago_text);
     let future = raw.at("2100-01-01 00:00:00.000");
     // Each old row goes; the pending, live, scheduled, fresh and held ones stay.
     for sql in [
@@ -513,6 +518,8 @@ async fn purge(kind: Kind) {
         format!("INSERT INTO snodra_outbox (id, type, headers, payload, created_at, seq, attempts, failed_at) VALUES ('o-failed', 't', CAST('{{}}' AS {{json}}), CAST('{{}}' AS {{json}}), {old}, 1, 0, {old})"),
         format!("INSERT INTO snodra_processed_events (id_hash, id, type, processed_at) VALUES ('{}', 'm-old', 't', {old})", "a".repeat(64)),
         format!("INSERT INTO snodra_processed_events (id_hash, id, type, processed_at) VALUES ('{}', 'm-new', 't', {fresh})", "b".repeat(64)),
+        format!("INSERT INTO snodra_outbox (id, type, headers, payload, created_at, seq, attempts, sent_at) VALUES ('o-hour', 't', CAST('{{}}' AS {{json}}), CAST('{{}}' AS {{json}}), {hour_ago}, 1, 0, {hour_ago})"),
+        format!("INSERT INTO snodra_processed_events (id_hash, id, type, processed_at) VALUES ('{}', 'm-hour', 't', {hour_ago})", "d".repeat(64)),
         format!("INSERT INTO snodra_external_calls (id_hash, id, status, attempts, updated_at) VALUES ('{}', 'c-old', 'SUCCEEDED', 1, {old})", "c".repeat(64)),
         format!("INSERT INTO snodra_sagas (id, type, state, ended, ended_at, version, created_at, updated_at) VALUES ('s-ended', 't', '{{}}', TRUE, {old}, 1, {old}, {old})"),
         format!("INSERT INTO snodra_sagas (id, type, state, ended, version, created_at, updated_at) VALUES ('s-live', 't', '{{}}', FALSE, 1, {old}, {old})"),
@@ -537,8 +544,8 @@ async fn purge(kind: Kind) {
         "outbox, marker, call, saga, 2 dispatch, lease, deadline, failure, letter"
     );
     for (table, left) in [
-        ("snodra_outbox", 2),
-        ("snodra_processed_events", 1),
+        ("snodra_outbox", 3),
+        ("snodra_processed_events", 2),
         ("snodra_external_calls", 0),
         ("snodra_sagas", 1),
         ("snodra_saga_associations", 0),
@@ -551,6 +558,21 @@ async fn purge(kind: Kind) {
         assert_eq!(raw.count(table).await, left, "{table}");
     }
     assert_eq!(store.purge_expired(&config).await.unwrap(), 0);
+    // Retentions of a minute: the entry sent and the marker written an hour ago go too.
+    let mut config = config;
+    config.outbox_retention = Duration::from_secs(60);
+    config.idempotency_retention = Duration::from_secs(60);
+    assert_eq!(store.purge_expired(&config).await.unwrap(), 2);
+    assert_eq!(
+        raw.count("snodra_outbox").await,
+        2,
+        "the pending and failed ones"
+    );
+    assert_eq!(
+        raw.count("snodra_processed_events").await,
+        1,
+        "the fresh one"
+    );
 }
 
 /// The MySQL lock rules (also run on PostgreSQL): an open claim does not hide another relay's

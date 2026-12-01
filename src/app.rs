@@ -1049,7 +1049,7 @@ impl SnodraMessagingBuilder {
                 let runner = ProcessorRunner::new(
                     ProcessorSettings {
                         subscription: SubscriptionSpec {
-                            name: subscription_name(&config.service_name, &name),
+                            name: subscription_name(config.subscription_prefix(), &name),
                             source: config.events_source.clone(),
                         },
                         name,

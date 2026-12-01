@@ -101,11 +101,12 @@ pub fn validate_processor_name(name: &str, what: &str) -> Result<(), MessagingEr
     }
 }
 
-/// The subscription of processor `name` of the service `service`: `<service>.<name>` (what the
-/// processor's consumer group was named before the event store became an add-on, so a deployed
-/// service keeps its groups).
-pub fn subscription_name(service: &str, name: &str) -> String {
-    format!("{service}.{name}")
+/// The subscription of processor `name`, `default` included: `<prefix>.<name>`, where `prefix` is
+/// [`Config::subscription_prefix`](crate::Config::subscription_prefix)
+/// (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, else the service name, so a deployed service keeps its
+/// consumer groups). On Kafka it is the consumer group.
+pub fn subscription_name(prefix: &str, name: &str) -> String {
+    format!("{prefix}.{name}")
 }
 
 /// The prefix of processor `name`'s markers: `processor:<name>:`.
@@ -150,6 +151,18 @@ mod tests {
             .to_string();
         assert!(e.contains("event handler for t.OrderPlaced"), "{e}");
         assert!(e.contains("'default'"), "{e}");
+    }
+
+    #[test]
+    fn subscription_names_are_the_prefix_and_the_processor_default_included() {
+        assert_eq!(
+            subscription_name("orders-v2", "default"),
+            "orders-v2.default"
+        );
+        assert_eq!(
+            subscription_name("orders-v2", "billing"),
+            "orders-v2.billing"
+        );
     }
 
     #[test]
