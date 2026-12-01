@@ -47,12 +47,12 @@ use crate::store::dead_letters::cut_chars;
 use crate::store::{
     DeadLetterError, DeadLetterReason, DeadLetterStore, MAX_ERROR_MESSAGE_CHARS, Parked,
 };
+use crate::time::now_ms;
+use crate::versions::header_version;
 
 /// How long a publish to the event store's dead-letter source (mode `event-store`) may take: one
 /// with no answer by then fails, and the record is not acknowledged (it comes again).
 pub const DEAD_LETTER_PUBLISH_TIMEOUT: Duration = Duration::from_secs(30);
-use crate::time::now_ms;
-use crate::versions::header_version;
 
 /// What to do with a record, decided before any database work.
 #[derive(Debug, PartialEq, Eq)]
