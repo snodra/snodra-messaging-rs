@@ -46,9 +46,9 @@ them are indistinguishable in front of the server and on the event store.
 
 ```toml
 [dependencies]
-snodra-messaging       = "0.12"
-snodra-messaging-kafka = "0.12"   # or snodra-messaging-rabbitmq
-snodra-messaging-mongo = "0.12"   # or snodra-messaging-sqlx
+snodra-messaging       = "0.13"
+snodra-messaging-kafka = "0.13"   # or snodra-messaging-rabbitmq
+snodra-messaging-mongo = "0.13"   # or snodra-messaging-sqlx
 ```
 
 All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency and no extra registry.
