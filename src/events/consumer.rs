@@ -31,7 +31,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::dispatch::{LocalEventDispatcher, MarkerPosition, RecordDispatch, StageOneDone};
-use super::publisher::OUTBOX_SEND_TIMEOUT;
 use super::resubscribe::{Ended, Resubscribing, keep_subscribed};
 use crate::codec;
 use crate::config::DeadLetterMode;
@@ -48,6 +47,10 @@ use crate::store::dead_letters::cut_chars;
 use crate::store::{
     DeadLetterError, DeadLetterReason, DeadLetterStore, MAX_ERROR_MESSAGE_CHARS, Parked,
 };
+
+/// How long a publish to the event store's dead-letter source (mode `event-store`) may take: one
+/// with no answer by then fails, and the record is not acknowledged (it comes again).
+pub const DEAD_LETTER_PUBLISH_TIMEOUT: Duration = Duration::from_secs(30);
 use crate::time::now_ms;
 use crate::versions::header_version;
 
@@ -852,7 +855,7 @@ impl EventConsumer {
             } => {
                 let letter = dead_letter_event(&self.name, source, dlt, record, reason, &error);
                 let published = match tokio::time::timeout(
-                    OUTBOX_SEND_TIMEOUT,
+                    DEAD_LETTER_PUBLISH_TIMEOUT,
                     events.publish(&letter),
                 )
                 .await
@@ -860,7 +863,7 @@ impl EventConsumer {
                     Ok(published) => published,
                     Err(_) => Err(EventStoreError::Failed(format!(
                         "no answer within {} s",
-                        OUTBOX_SEND_TIMEOUT.as_secs()
+                        DEAD_LETTER_PUBLISH_TIMEOUT.as_secs()
                     ))),
                 };
                 match published {
@@ -1167,11 +1170,14 @@ mod tests {
 
     /// An event store whose subscriptions play a script each (the `n`th subscription the `n`th
     /// script; then nothing more comes), ignore `pause`, and whose publish (the dead-letter
-    /// source's) fails while `publish_fails`. It records when each subscription was made.
+    /// source's) fails while `publish_fails`, or never answers while `publish_hangs`. It records
+    /// when each subscription was made and when each publish began.
     struct Scripted {
         scripts: Mutex<std::collections::VecDeque<Vec<Turn>>>,
         subscribed: Arc<Mutex<Vec<tokio::time::Instant>>>,
         publish_fails: AtomicBool,
+        publish_hangs: AtomicBool,
+        published_at: Mutex<Vec<tokio::time::Instant>>,
     }
 
     impl Scripted {
@@ -1180,6 +1186,8 @@ mod tests {
                 scripts: Mutex::new(scripts.into()),
                 subscribed: Arc::default(),
                 publish_fails: AtomicBool::new(true),
+                publish_hangs: AtomicBool::new(false),
+                published_at: Mutex::default(),
             })
         }
     }
@@ -1196,7 +1204,15 @@ mod tests {
             _: &'a OutgoingEvent,
         ) -> BoxFuture<'a, Result<(), EventStoreError>> {
             let fails = self.publish_fails.load(Ordering::SeqCst);
+            let hangs = self.publish_hangs.load(Ordering::SeqCst);
+            self.published_at
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
             Box::pin(async move {
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
                 if fails {
                     Err(EventStoreError::Failed(
                         "the dead-letter source is down".into(),
@@ -1352,6 +1368,46 @@ mod tests {
             runs.load(Ordering::SeqCst) == 2
         })
         .await;
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    /// A publish to the dead-letter source that never answers is given up after 30 s: the record
+    /// is not acknowledged and comes again, and the processor reports why.
+    #[tokio::test(start_paused = true)]
+    async fn the_dead_letter_publish_timeout_is_30_seconds() {
+        let events = Scripted::new(vec![vec![Turn::Assigned(&["0"]), Turn::Deliver("1")]]);
+        events.publish_hangs.store(true, Ordering::SeqCst);
+        let runs = Arc::default();
+        let (consumer, _control) = consumer(&events, &runs);
+        let monitor = consumer.monitor();
+        let cancel = CancellationToken::new();
+        let task = consumer.start(cancel.clone());
+        eventually("the dead letter's publish to begin", || {
+            !events.published_at.lock().unwrap().is_empty()
+        })
+        .await;
+        let began = events.published_at.lock().unwrap()[0];
+        eventually("the publish to be given up", || {
+            monitor
+                .status()
+                .last_error
+                .contains("dead-letter source snodra.events.dlt")
+        })
+        .await;
+        let waited = began.elapsed();
+        assert!(
+            waited >= Duration::from_secs(30) && waited < Duration::from_millis(30_100),
+            "{waited:?}"
+        );
+        assert!(
+            monitor
+                .status()
+                .last_error
+                .contains("no answer within 30 s"),
+            "{}",
+            monitor.status().last_error
+        );
         cancel.cancel();
         task.await.unwrap();
     }

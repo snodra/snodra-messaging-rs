@@ -14,8 +14,8 @@ pub mod skipped;
 pub(crate) use consumer::check_dead_letter_mode;
 pub(crate) use consumer::message_context;
 pub use consumer::{
-    ConsumerControl, DLT_HEADERS, EventConsumer, ProcessorSettings, RecordDisposition, classify,
-    classify_versioned, classify_with,
+    ConsumerControl, DEAD_LETTER_PUBLISH_TIMEOUT, DLT_HEADERS, EventConsumer, ProcessorSettings,
+    RecordDisposition, classify, classify_versioned, classify_with,
 };
 pub use dispatch::{LocalEventDispatcher, NoSagas, SagaStage};
 pub use outbox::{EventBus, new_outbox_entry};
