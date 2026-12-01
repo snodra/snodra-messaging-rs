@@ -17,12 +17,14 @@ use snodra_messaging::context::CURRENT;
 use snodra_messaging::events::EventBus;
 use snodra_messaging::events::dispatch::{LocalEventDispatcher, NoSagas, SagaStage};
 use snodra_messaging::hub::HandlerRegistry;
+use snodra_messaging::saga::ports::{DispatchFailure, SagaDispatchStore};
 use snodra_messaging::saga::store::{DispatchKind, SagaDispatchDocument, SagaDocument};
 use snodra_messaging::saga::{
     FailureReason, LocalRawCommandSender, NoopSagaMetrics, RETRYABLE_MARKER, RawCommandSender,
     RawOutcome, RelaySettings, SagaCommandFailed, SagaDefinition, SagaDispatchRelay, SagaMetrics,
     SagaRetry, SagaRuntime, SagaType,
 };
+use snodra_messaging::store::{StoreError, Tx};
 use snodra_messaging::{
     Command, Event, Guard, MessageContext, MessagingError, RetryPolicy, SendOptions, message_type,
 };
@@ -439,6 +441,17 @@ impl Rl {
         stage: Arc<dyn SagaStage>,
         settings: RelaySettings,
     ) -> Arc<SagaDispatchRelay> {
+        let dispatch = self.store.message_store().sagas().dispatch;
+        self.relay_on(dispatch, commands, stage, settings)
+    }
+
+    fn relay_on(
+        &self,
+        dispatch: Arc<dyn SagaDispatchStore>,
+        commands: Arc<dyn RawCommandSender>,
+        stage: Arc<dyn SagaStage>,
+        settings: RelaySettings,
+    ) -> Arc<SagaDispatchRelay> {
         let dispatcher = Arc::new(LocalEventDispatcher::new(
             Some(self.store.message_store()),
             Arc::clone(&self.registry),
@@ -446,7 +459,7 @@ impl Rl {
         ));
         SagaDispatchRelay::new(
             self.store.message_store().tx(),
-            self.store.message_store().sagas().dispatch,
+            dispatch,
             commands,
             EventBus::over(self.store.message_store().outbox()),
             dispatcher,
@@ -1170,6 +1183,173 @@ async fn a_send_that_outlives_its_bound_is_a_transient_failure() {
     );
 }
 
+/// A dispatch store whose renewals of a saga's lease never answer after the first (made before
+/// its send; the later ones while it runs).
+struct HangingRenewals {
+    inner: Arc<dyn SagaDispatchStore>,
+    renewals: Mutex<HashMap<String, usize>>,
+}
+
+impl SagaDispatchStore for HangingRenewals {
+    fn record<'a>(
+        &'a self,
+        tx: &'a mut Tx,
+        entries: &'a [SagaDispatchDocument],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.record(tx, entries)
+    }
+
+    fn due_sagas<'a>(
+        &'a self,
+        now_ms: i64,
+        except: &'a [String],
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<String>, StoreError>> {
+        self.inner.due_sagas(now_ms, except, limit)
+    }
+
+    fn next_pending<'a>(
+        &'a self,
+        saga_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SagaDispatchDocument>, StoreError>> {
+        self.inner.next_pending(saga_id)
+    }
+
+    fn mark_dispatched<'a>(
+        &'a self,
+        tx: &'a mut Tx,
+        id: &'a str,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.mark_dispatched(tx, id, now_ms)
+    }
+
+    fn schedule_retry<'a>(
+        &'a self,
+        id: &'a str,
+        attempts: i32,
+        next_attempt_at_ms: i64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.schedule_retry(id, attempts, next_attempt_at_ms)
+    }
+
+    fn mark_failed<'a>(
+        &'a self,
+        id: &'a str,
+        failure: &'a DispatchFailure,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.mark_failed(id, failure)
+    }
+
+    fn claim_due_notice<'a>(
+        &'a self,
+        now_ms: i64,
+        reserve_until_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<SagaDispatchDocument>, StoreError>> {
+        self.inner.claim_due_notice(now_ms, reserve_until_ms)
+    }
+
+    fn clear_notice<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.clear_notice(id)
+    }
+
+    fn schedule_notice_retry<'a>(
+        &'a self,
+        id: &'a str,
+        notice_attempts: i32,
+        next_at_ms: i64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner
+            .schedule_notice_retry(id, notice_attempts, next_at_ms)
+    }
+
+    fn claim_lease<'a>(
+        &'a self,
+        saga_id: &'a str,
+        owner: &'a str,
+        now_ms: i64,
+        until_ms: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        self.inner.claim_lease(saga_id, owner, now_ms, until_ms)
+    }
+
+    fn renew_lease<'a>(
+        &'a self,
+        saga_id: &'a str,
+        owner: &'a str,
+        until_ms: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let renewal = {
+                let mut renewals = self.renewals.lock().unwrap();
+                let count = renewals.entry(saga_id.to_string()).or_default();
+                *count += 1;
+                *count
+            };
+            if renewal > 1 {
+                std::future::pending::<()>().await;
+            }
+            self.inner.renew_lease(saga_id, owner, until_ms).await
+        })
+    }
+
+    fn release_lease<'a>(
+        &'a self,
+        saga_id: &'a str,
+        owner: &'a str,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.release_lease(saga_id, owner)
+    }
+
+    fn pending(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        self.inner.pending()
+    }
+}
+
+/// A renewal of the lease that does not answer holds back neither a send's answer nor its bound.
+#[tokio::test]
+async fn a_hung_lease_renewal_does_not_hold_back_the_send_or_its_bound() {
+    let rl = Rl::start().await;
+    rl.record_charge("hung", 1000).await;
+    rl.record_charge("slow", 1000).await;
+    rl.sender.script(|call| async move {
+        if call.headers["saga-id"] == "hung" {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        RawOutcome::Success
+    });
+    let store = Arc::new(HangingRenewals {
+        inner: rl.store.message_store().sagas().dispatch,
+        renewals: Mutex::default(),
+    });
+    let relay = rl.relay_on(
+        store.clone(),
+        rl.sender.clone(),
+        rl.runtime.clone(),
+        RelaySettings {
+            lease: Duration::from_millis(90),
+            send_timeout: Duration::from_millis(400),
+            ..settings()
+        },
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), relay.poll_once())
+        .await
+        .expect("the pass ends")
+        .unwrap();
+
+    assert_eq!(
+        *store.renewals.lock().unwrap(),
+        HashMap::from([("hung".to_string(), 2), ("slow".to_string(), 2)]),
+        "a renewal hung during each send"
+    );
+    assert!(rl.entry("slow:1000").await.dispatched_at_ms.is_some());
+    let hung = rl.entry("hung:1000").await;
+    assert_eq!(hung.attempts, 1, "bounded: a transient failure");
+    assert!(hung.failed_at_ms.is_none() && hung.dispatched_at_ms.is_none());
+}
+
 #[tokio::test]
 async fn transient_failures_back_off_and_become_exhausted_after_the_limit() {
     let rl = Rl::start().await;
@@ -1750,6 +1930,45 @@ async fn the_started_relay_stops_when_cancelled_and_waits_for_the_sends_in_fligh
         rl.entry("s1:1000").await.dispatched_at_ms.is_some(),
         "the send in flight was marked"
     );
+}
+
+/// A send still alive 15 s after the stop is abandoned: the entry stays pending, to be sent again
+/// with its key once the lease has passed.
+#[tokio::test(start_paused = true)]
+async fn the_stopped_relay_abandons_a_send_that_is_alive_after_15_seconds() {
+    let rl = Rl::start().await;
+    rl.record_charge("s1", 1000).await;
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    rl.sender.script(move |_| {
+        let held = DroppedFlag(Arc::clone(&flag));
+        async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+            RawOutcome::Success
+        }
+    });
+    let cancel = CancellationToken::new();
+    let task = rl.relay().start(cancel.clone());
+    await_true("the send to start", || async {
+        rl.sender.calls().len() == 1
+    })
+    .await;
+
+    let stopped = tokio::time::Instant::now();
+    cancel.cancel();
+    task.await.unwrap();
+
+    let waited = stopped.elapsed();
+    assert!(
+        waited >= Duration::from_secs(15) && waited < Duration::from_secs(16),
+        "{waited:?}"
+    );
+    tokio::task::yield_now().await;
+    assert!(dropped.load(Ordering::SeqCst), "the send was cancelled");
+    let entry = rl.entry("s1:1000").await;
+    assert_eq!(entry.attempts, 0, "no attempt counted");
+    assert!(entry.dispatched_at_ms.is_none() && entry.failed_at_ms.is_none());
 }
 
 #[tokio::test]

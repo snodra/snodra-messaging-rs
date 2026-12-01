@@ -559,15 +559,22 @@ impl SagaDispatchRelay {
         let send = tokio::time::timeout(bound, send);
         tokio::pin!(send);
         let period = (self.settings.lease / 3).max(MIN_RENEW_PERIOD);
-        let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        let outcome = loop {
-            tokio::select! {
-                outcome = &mut send => break outcome.unwrap_or_else(|_| RawOutcome::Transient(format!(
+        // Beside the send: a renewal that does not answer holds back neither it nor its bound.
+        let beats = async {
+            let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            loop {
+                beat.tick().await;
+                self.keep_lease(&entry.saga_id).await;
+            }
+        };
+        let outcome = tokio::select! {
+            outcome = &mut send => outcome.unwrap_or_else(|_| {
+                RawOutcome::Transient(format!(
                     "no answer within {} ms: the call was abandoned and cancelled",
                     bound.as_millis()
-                ))),
-                _ = beat.tick() => self.keep_lease(&entry.saga_id).await,
-            }
+                ))
+            }),
+            never = beats => never,
         };
         match outcome {
             RawOutcome::Success => {
