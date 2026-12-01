@@ -175,3 +175,35 @@ async fn markers_without_position_behave_as_before() {
         assert_eq!(processed.exists(id).await.expect("exists"), kept, "{id}");
     }
 }
+
+/// A TTL index keeps the retention it was created with: indexing an existing database with
+/// another retention fails (MongoDB refuses an index of that name with other options), until the
+/// index is changed (`collMod` with the new `expireAfterSeconds`) or dropped.
+#[tokio::test]
+async fn a_changed_retention_fails_until_its_ttl_index_is_changed() {
+    let (_container, client) = mongo().await;
+    let db = client.database(&format!("t{}", uuid::Uuid::new_v4().simple()));
+    let store = MongoStore::new(client, db.clone());
+    store
+        .ensure_indexes(&MongoIndexSettings::default())
+        .await
+        .expect("indexes");
+    let day = Duration::from_secs(86_400);
+    let shorter = MongoIndexSettings {
+        outbox_retention: day,
+        ..MongoIndexSettings::default()
+    };
+    let refused = store.ensure_indexes(&shorter).await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    db.run_command(doc! {
+        "collMod": "outbox",
+        "index": { "name": "sentAt_ttl", "expireAfterSeconds": 86_400_i64 },
+    })
+    .await
+    .expect("collMod");
+    store
+        .ensure_indexes(&shorter)
+        .await
+        .expect("the changed index is accepted");
+}
