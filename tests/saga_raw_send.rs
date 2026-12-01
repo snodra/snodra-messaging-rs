@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
 use snodra_messaging::context::CURRENT;
 use snodra_messaging::hub::{
-    HandlerRegistry, HubConnection, HubSettings, Inbound, SendOptions, Sender, SenderSettings,
+    HandlerRegistry, HubConnection, HubPool, HubSettings, Inbound, SendOptions, Sender,
+    SenderSettings,
 };
 use snodra_messaging::proto::{self, ErrorCode, ServerMessage, reply, server_message};
 use snodra_messaging::saga::{
@@ -346,6 +347,92 @@ async fn through_the_hub_no_handler_is_transient_locally_it_is_permanent() {
         panic!("{outcome:?}");
     };
     assert!(message.contains("t.Nobody"), "{message}");
+}
+
+/// A service without a hub (`SNODRA_SERVER_ENABLED=false`) has no other service to wait for: a
+/// command none of its own handlers takes is a permanent `NO_HANDLER`, sent to no hub.
+#[tokio::test]
+async fn a_command_nobody_handles_in_a_service_without_a_hub_is_a_permanent_no_handler() {
+    let (tx, _rx) = mpsc::channel::<Inbound>(8);
+    let pool = HubPool::new(
+        HubSettings {
+            address: "static://127.0.0.1:1".into(),
+            ..HubSettings::default()
+        },
+        "svc".into(),
+        uuid::Uuid::new_v4().to_string(),
+        tx,
+    )
+    .expect("valid hub settings");
+    pool.turn_off();
+    pool.start();
+    let sender = Sender::with_pool(Arc::clone(&pool), quick());
+    let first = LocalFirstSender::new(Arc::new(registry(&seen())), sender);
+
+    let outcome = first
+        .send_raw(
+            "t.Nobody",
+            PAYLOAD.to_vec(),
+            with_headers(),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
+        .await;
+
+    let RawOutcome::Permanent(FailureReason::NoHandler, message) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(message.contains("t.Nobody"), "{message}");
+}
+
+/// The relay's bound of a send: `send_timeout` for a command this instance handles (and in a
+/// service without a hub); through the hub never less than the longest the call can take (the
+/// wait for a hub, then the hub's deadline for the type plus the local guard) plus 10 s, so the
+/// relay never sends a command again while the hub may still be running the first call.
+#[tokio::test]
+async fn the_send_bound_through_the_hub_waits_for_the_hub_to_give_up_first() {
+    let hub = FakeHub::start().await;
+    hub.set_ack(Some(proto::RegisterAck {
+        type_timeouts_ms: [("t.Slow".to_string(), 120_000)].into(),
+        ..support::fake_hub::default_ack()
+    }));
+    let minute = Duration::from_secs(60);
+    let s = Duration::from_secs;
+
+    // No timeout chosen: the wait for a hub is 5 s; the hub's bound is the type's override,
+    // else its maximum (60 s); the local guard adds 1 s.
+    let untimed = sender(&hub, SenderSettings::default()).await;
+    let first = LocalFirstSender::new(Arc::new(registry(&seen())), untimed);
+    assert_eq!(
+        first.send_timeout_for("t.Slow", minute),
+        s(5 + 120 + 1 + 10)
+    );
+    assert_eq!(
+        first.send_timeout_for("t.Other", minute),
+        s(5 + 60 + 1 + 10)
+    );
+    assert_eq!(
+        first.send_timeout_for("t.Other", s(600)),
+        s(600),
+        "never less than the setting"
+    );
+    assert_eq!(
+        first.send_timeout_for("t.Ping", minute),
+        minute,
+        "handled here: the setting alone"
+    );
+
+    // A chosen timeout of 2 s: waited for a hub, then the hub's deadline, at most 2 s.
+    let timed = sender(&hub, quick()).await;
+    let first = LocalFirstSender::new(Arc::new(registry(&seen())), Arc::clone(&timed));
+    assert_eq!(first.send_timeout_for("t.Other", s(1)), s(2 + 2 + 1 + 10));
+    assert_eq!(first.send_timeout_for("t.Other", minute), minute);
+    let through =
+        LocalFirstSender::new(Arc::new(registry(&seen())), timed).always_through_hub(true);
+    assert_eq!(
+        through.send_timeout_for("t.Ping", s(1)),
+        s(2 + 2 + 1 + 10),
+        "always through the hub: the hub's bound"
+    );
 }
 
 #[tokio::test]

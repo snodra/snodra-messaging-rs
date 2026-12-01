@@ -282,6 +282,8 @@ type Script = Arc<dyn Fn(Arc<Call>) -> BoxFuture<'static, RawOutcome> + Send + S
 struct ScriptedSender {
     calls: Mutex<Vec<Arc<Call>>>,
     script: Mutex<Script>,
+    /// The longest a call through its transport can take, when it has one (a hub's bound).
+    call_bound: Mutex<Option<Duration>>,
 }
 
 impl ScriptedSender {
@@ -289,6 +291,7 @@ impl ScriptedSender {
         Arc::new(ScriptedSender {
             calls: Mutex::new(Vec::new()),
             script: Mutex::new(Arc::new(|_| Box::pin(async { RawOutcome::Success }))),
+            call_bound: Mutex::new(None),
         })
     }
 
@@ -339,6 +342,13 @@ impl RawCommandSender for ScriptedSender {
             let script = self.script.lock().unwrap().clone();
             script(call).await
         })
+    }
+
+    fn send_timeout_for(&self, _type_name: &str, send_timeout: Duration) -> Duration {
+        match *self.call_bound.lock().unwrap() {
+            Some(bound) => send_timeout.max(bound),
+            None => send_timeout,
+        }
     }
 }
 
@@ -1090,6 +1100,73 @@ async fn a_crash_after_the_send_and_before_marking_re_sends_with_the_same_key() 
         rl.sender.calls().len(),
         2,
         "marked dispatched: never sent again"
+    );
+}
+
+/// Flags when the send holding it is dropped: the relay cancelled the call.
+struct DroppedFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DroppedFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A send with no answer within `max(send_timeout, the sender's own bound)` is cancelled and is
+/// a transient failure: an attempt counted, retried later with the relay's backoff, never marked
+/// dispatched or failed. A send that answers inside the sender's longer bound is not cut.
+#[tokio::test]
+async fn a_send_that_outlives_its_bound_is_a_transient_failure() {
+    let rl = Rl::start().await;
+    rl.record_charge("hung", 1000).await;
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    rl.sender.script(move |_| {
+        let held = DroppedFlag(Arc::clone(&flag));
+        async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+            RawOutcome::Success
+        }
+    });
+    let bounded = RelaySettings {
+        send_timeout: Duration::from_millis(200),
+        ..settings()
+    };
+    let relay = rl.relay_with(rl.sender.clone(), rl.runtime.clone(), bounded.clone());
+
+    let started = std::time::Instant::now();
+    relay.poll_once().await.unwrap();
+
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert!(dropped.load(Ordering::SeqCst), "the call was cancelled");
+    let entry = rl.entry("hung:1000").await;
+    assert_eq!(entry.attempts, 1, "counted as an attempt");
+    assert!(
+        entry.next_attempt_at_ms.is_some(),
+        "retried with the backoff"
+    );
+    assert!(entry.dispatched_at_ms.is_none());
+    assert!(entry.failed_at_ms.is_none(), "transient: not given up");
+
+    // Through a transport whose own bound is longer, the relay waits for that bound.
+    rl.record_charge("slow", 1000).await;
+    *rl.sender.call_bound.lock().unwrap() = Some(Duration::from_secs(3));
+    rl.sender.script(|call| async move {
+        if call.headers["saga-id"] == "slow" {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        RawOutcome::Success
+    });
+    let relay = rl.relay_with(rl.sender.clone(), rl.runtime.clone(), bounded);
+    relay.poll_once().await.unwrap();
+    assert!(
+        rl.entry("slow:1000").await.dispatched_at_ms.is_some(),
+        "answered within the transport's bound"
     );
 }
 

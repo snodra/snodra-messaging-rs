@@ -31,6 +31,10 @@
 //!   after a failed one: the saga decides what the failure means.
 //! - An error outside the send (the store is down, a mark fails) leaves the entry untouched: it is
 //!   due again at the next poll.
+//! - A send with no answer within [`RelaySettings::send_timeout`] (through the hub, never less
+//!   than the longest the call can take plus 10 s: [`RawCommandSender::send_timeout_for`]) is
+//!   abandoned: the call is cancelled (a local handler's task is aborted) and it is a transient
+//!   failure, retried later with the same key.
 //! - A send that is alive owns its saga: the lease is renewed every third of
 //!   [`RelaySettings::lease`] while it runs, a saga and a notice already in flight on this
 //!   instance are skipped, and the polling task never waits for sends.
@@ -77,7 +81,9 @@ const MIN_RENEW_PERIOD: Duration = Duration::from_millis(10);
 /// saga's dispatch lease holds, and the transient retry of a command (up to `max_attempts`
 /// attempts in all, then `EXHAUSTED`, with `initial_backoff` growing by `multiplier` up to
 /// `max_backoff`). `parallelism` sagas are dispatched at a time, at most `batch_size` of them per
-/// poll.
+/// poll. A command send gets `send_timeout` for its answer: one that takes longer is cancelled and
+/// counts as a transient failure. Through the hub the bound is never shorter than the longest the
+/// call can take plus a guard ([`RawCommandSender::send_timeout_for`]).
 #[derive(Clone, Debug)]
 pub struct RelaySettings {
     pub poll_interval: Duration,
@@ -88,6 +94,8 @@ pub struct RelaySettings {
     pub max_backoff: Duration,
     pub parallelism: usize,
     pub batch_size: usize,
+    /// How long a command send may take (`SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, default 1 min).
+    pub send_timeout: Duration,
 }
 
 impl Default for RelaySettings {
@@ -101,13 +109,14 @@ impl Default for RelaySettings {
             max_backoff: Duration::from_secs(300),
             parallelism: 4,
             batch_size: 100,
+            send_timeout: Duration::from_secs(60),
         }
     }
 }
 
 impl RelaySettings {
-    /// `InvalidMessage` unless the intervals are positive, `parallelism` and `batch_size` are at
-    /// least 1 and the retry numbers are valid.
+    /// `InvalidMessage` unless the intervals and the send timeout are positive, `parallelism` and
+    /// `batch_size` are at least 1 and the retry numbers are valid.
     pub fn validate(&self) -> Result<(), MessagingError> {
         let invalid = |what: String| Err(MessagingError::InvalidMessage(what));
         if self.poll_interval.is_zero() {
@@ -115,6 +124,9 @@ impl RelaySettings {
         }
         if self.lease.is_zero() {
             return invalid("relay lease must be positive".into());
+        }
+        if self.send_timeout.is_zero() {
+            return invalid("relay send timeout must be positive".into());
         }
         if self.parallelism < 1 || self.batch_size < 1 {
             return invalid("relay parallelism and batch size must be at least 1".into());
@@ -538,12 +550,22 @@ impl SagaDispatchRelay {
                 versions,
             ),
         );
+        // A local handler has no other bound; through the hub the bound waits for the hub to give
+        // up first. Past it the send is dropped: a local handler's task is aborted, a hub request
+        // forgotten (a late answer is ignored).
+        let bound = self
+            .commands
+            .send_timeout_for(&entry.type_name, self.settings.send_timeout);
+        let send = tokio::time::timeout(bound, send);
         tokio::pin!(send);
         let period = (self.settings.lease / 3).max(MIN_RENEW_PERIOD);
         let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         let outcome = loop {
             tokio::select! {
-                outcome = &mut send => break outcome,
+                outcome = &mut send => break outcome.unwrap_or_else(|_| RawOutcome::Transient(format!(
+                    "no answer within {} ms: the call was abandoned and cancelled",
+                    bound.as_millis()
+                ))),
                 _ = beat.tick() => self.keep_lease(&entry.saga_id).await,
             }
         };

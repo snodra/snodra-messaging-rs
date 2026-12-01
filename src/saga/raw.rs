@@ -4,6 +4,7 @@
 //! [`RawOutcome`] instead of a decoded reply. Kept apart from the public command API.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 
@@ -22,6 +23,11 @@ use crate::versions::RequestVersions;
 pub const RETRYABLE_MARKER: &[u8] = br#"{"snodra":"retryable"}"#;
 /// What an adapter's error carries in `details` when the call's outcome is unknown.
 pub const UNKNOWN_OUTCOME_MARKER: &[u8] = br#"{"snodra":"unknown-outcome"}"#;
+
+/// Added to the longest a call through the hub can take ([`Sender::raw_call_bound`], which
+/// already counts the wait for a hub and the client's own guard): room for scheduling, so the
+/// relay's bound always falls after the call's own end.
+pub const HUB_CALL_GUARD: Duration = Duration::from_secs(10);
 
 /// What a raw send reports, classified for the relay.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +105,16 @@ pub trait RawCommandSender: Send + Sync {
         options: SendOptions,
         versions: RequestVersions,
     ) -> BoxFuture<'a, RawOutcome>;
+
+    /// How long the relay waits for [`send_raw`](Self::send_raw) of `type_name` before it
+    /// cancels the call and sends it again later with the same idempotency key, given its
+    /// [`RelaySettings::send_timeout`](super::RelaySettings::send_timeout). A local handler has no
+    /// other bound: `send_timeout`. A sender through the hub returns never less than the longest
+    /// the call can take plus [`HUB_CALL_GUARD`], so the relay never sends a command again while
+    /// the hub may still be running the first call.
+    fn send_timeout_for(&self, _type_name: &str, send_timeout: Duration) -> Duration {
+        send_timeout
+    }
 }
 
 /// Delivers to this service's own command handlers only: what a service with no hub does (an
@@ -198,7 +214,9 @@ impl RawCommandSender for LocalRawCommandSender {
 /// every other type goes through the hub ([`Sender::send_raw`]), where `NO_HANDLER` is transient.
 /// With [`always_through_hub`](Self::always_through_hub)
 /// ([`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub)) every
-/// command goes through the hub.
+/// command goes through the hub. While the hub is turned off
+/// ([`Config::hub_enabled`](crate::Config::hub_enabled) false) every command is this service's
+/// own: one none of its handlers takes is a permanent `NO_HANDLER`.
 pub struct LocalFirstSender {
     local: LocalRawCommandSender,
     hub: Arc<Sender>,
@@ -229,10 +247,27 @@ impl RawCommandSender for LocalFirstSender {
         options: SendOptions,
         versions: RequestVersions,
     ) -> BoxFuture<'a, RawOutcome> {
-        if !self.through_hub && self.local.handles(type_name) {
+        if self.handled_here(type_name) {
             Box::pin(self.local.deliver(type_name, payload, options, versions))
         } else {
             Box::pin(self.hub.send_raw(type_name, payload, options, versions))
         }
+    }
+
+    /// `send_timeout` for a command this instance answers itself; through the hub at least the
+    /// longest the call can take ([`Sender::raw_call_bound`]) plus [`HUB_CALL_GUARD`].
+    fn send_timeout_for(&self, type_name: &str, send_timeout: Duration) -> Duration {
+        if self.handled_here(type_name) {
+            return send_timeout;
+        }
+        send_timeout.max(self.hub.raw_call_bound(type_name) + HUB_CALL_GUARD)
+    }
+}
+
+impl LocalFirstSender {
+    /// Delivered to this instance's own handler: one it handles (unless every command goes
+    /// through the hub), or any while the hub is turned off.
+    fn handled_here(&self, type_name: &str) -> bool {
+        self.hub.hub_turned_off() || (!self.through_hub && self.local.handles(type_name))
     }
 }

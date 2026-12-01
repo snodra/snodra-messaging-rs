@@ -419,6 +419,16 @@ impl HubPool {
         self.changes.send_modify(|n| *n += 1);
     }
 
+    /// Whether the pool is turned off ([`turn_off`](Self::turn_off)): no hub ever takes a send.
+    pub fn is_turned_off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+
+    /// The `RegisterAck` of every live hub (a request goes to one of them).
+    pub(crate) fn live_acks(&self) -> Vec<RegisterAck> {
+        self.live().into_iter().map(|l| l.ack).collect()
+    }
+
     /// What a send fails with when no hub took it.
     fn unavailable(&self) -> MessagingError {
         MessagingError::HubUnavailable(if self.off.load(Ordering::SeqCst) {

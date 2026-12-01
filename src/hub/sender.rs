@@ -1318,6 +1318,30 @@ impl Sender {
         }
     }
 
+    /// Whether the hub is turned off ([`HubPool::turn_off`]): nothing is sent to other services.
+    pub fn hub_turned_off(&self) -> bool {
+        self.hubs.is_turned_off()
+    }
+
+    /// The longest one [`send_raw`](Self::send_raw) of `type_name` can take: the wait for a hub to
+    /// take it (the configured timeout, else [`DEFAULT_REQUEST_TIMEOUT`]; no new hop starts after
+    /// it), then the local guard of the hop it starts just before, the hub's deadline bound for
+    /// the request plus [`LOCAL_GUARD_MARGIN`], the longest any live hub gives (a hub's defaults
+    /// while none is live).
+    pub fn raw_call_bound(&self, type_name: &str) -> Duration {
+        let chosen = chosen_timeout(None, self.default_timeout);
+        let (_, wait) = call_deadline(tokio::time::Instant::now(), chosen);
+        let guard = |ack: &RegisterAck| request_timing(ack, type_name, chosen).1;
+        let longest = self
+            .hubs
+            .live_acks()
+            .iter()
+            .map(guard)
+            .max()
+            .unwrap_or_else(|| guard(&RegisterAck::default()));
+        wait + longest
+    }
+
     /// `priority` for this call, else `Config.hub_priorities` for the type, else 0.
     fn priority(&self, type_name: &str, priority: Option<i32>) -> i32 {
         priority

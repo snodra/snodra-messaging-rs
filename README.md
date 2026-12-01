@@ -38,7 +38,10 @@ them are indistinguishable in front of the server and on the event store.
 - **Retentions** of what the message store keeps: sent outbox entries (`SNODRA_OUTBOX_RETENTION_MS`, 7 d) and
   processed-event markers (`SNODRA_IDEMPOTENCY_RETENTION_MS`, 30 d), as for dead letters, sagas, deadlines and
   external calls.
-- **Sagas** with associations, deadlines and a relay that retries commands.
+- **Sagas** with associations, deadlines and a relay that retries commands. The relay bounds each send
+  (`SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, 1 min; through the hub never less than the hub's deadline for the command
+  plus 10 s): a send with no answer by then is cancelled and retried. In a service without a hub, a command none of
+  its handlers takes is a permanent `NO_HANDLER`.
 - **Stores are add-ons**: Kafka or RabbitMQ Streams for events, MongoDB or SQL (PostgreSQL, MySQL) for state.
 - **Conformance kits** for event stores and message stores, and an in-memory everything for tests.
 

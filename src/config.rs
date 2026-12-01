@@ -228,6 +228,10 @@ pub struct Config {
     pub sagas_relay_initial_backoff: Duration,
     /// `SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS`, default 5 min.
     pub sagas_relay_max_backoff: Duration,
+    /// How long a saga command send may take (`SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, default
+    /// 1 min): one with no answer by then is cancelled and retried as a transient failure.
+    /// Through the hub never less than the hub's deadline for the command plus 10 s.
+    pub sagas_relay_send_timeout: Duration,
     /// `SNODRA_DEADLINES_POLL_INTERVAL_MS`, default 1 s.
     pub deadlines_poll_interval: Duration,
     /// How long a claimed deadline stays reserved (`SNODRA_DEADLINES_LEASE_MS`, default 30 s).
@@ -294,6 +298,7 @@ impl Config {
             sagas_relay_max_attempts: 10,
             sagas_relay_initial_backoff: Duration::from_secs(1),
             sagas_relay_max_backoff: Duration::from_secs(300),
+            sagas_relay_send_timeout: Duration::from_secs(60),
             deadlines_poll_interval: Duration::from_secs(1),
             deadlines_lease: Duration::from_secs(30),
             deadlines_retention: Duration::from_secs(7 * 86_400),
@@ -319,6 +324,7 @@ impl Config {
             max_attempts: self.sagas_relay_max_attempts,
             initial_backoff: self.sagas_relay_initial_backoff,
             max_backoff: self.sagas_relay_max_backoff,
+            send_timeout: self.sagas_relay_send_timeout,
             ..crate::saga::RelaySettings::default()
         }
     }
@@ -377,7 +383,7 @@ impl Config {
     /// `SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS`,
     /// `SNODRA_SAGAS_RELAY_LEASE_MS`, `SNODRA_SAGAS_RELAY_MAX_ATTEMPTS`,
     /// `SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS`, `SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS`,
-    /// `SNODRA_DEADLINES_POLL_INTERVAL_MS`, `SNODRA_DEADLINES_LEASE_MS`,
+    /// `SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, `SNODRA_DEADLINES_POLL_INTERVAL_MS`, `SNODRA_DEADLINES_LEASE_MS`,
     /// `SNODRA_DEADLINES_RETENTION_MS`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`,
     /// `SNODRA_EXTERNAL_CALLS_RETENTION_MS`.
     /// `SNODRA_SERVER_RETRY_ENABLED=true` sets `hub_retry` to the
@@ -627,6 +633,10 @@ impl Config {
                 &mut c.sagas_relay_max_backoff,
             ),
             (
+                "SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS",
+                &mut c.sagas_relay_send_timeout,
+            ),
+            (
                 "SNODRA_DEADLINES_POLL_INTERVAL_MS",
                 &mut c.deadlines_poll_interval,
             ),
@@ -850,6 +860,11 @@ impl Config {
                 "sagas_relay_max_backoff",
                 "SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS",
                 self.sagas_relay_max_backoff,
+            ),
+            (
+                "sagas_relay_send_timeout",
+                "SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS",
+                self.sagas_relay_send_timeout,
             ),
             (
                 "deadlines_poll_interval",
@@ -1970,6 +1985,38 @@ mod tests {
         assert_eq!(c.deadlines_retention, Duration::from_secs(7200));
         assert_eq!(c.external_call_settings().lease, Duration::from_secs(60));
         assert_eq!(c.external_calls_retention, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_send_timeout_is_read_from_env() {
+        assert_eq!(
+            code_config().sagas_relay_send_timeout,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            from(&[]).relay_settings().send_timeout,
+            Duration::from_secs(60),
+            "1 min by default"
+        );
+        let c = from(&[("SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", "90000")]);
+        assert_eq!(c.sagas_relay_send_timeout, Duration::from_secs(90));
+        assert_eq!(c.relay_settings().send_timeout, Duration::from_secs(90));
+        for value in ["0", "-1", "soon"] {
+            let e = try_from(&[("SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", value)])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS"),
+                "{value}: {e}"
+            );
+        }
+        let mut c = code_config();
+        c.sagas_relay_send_timeout = Duration::ZERO;
+        let e = c.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("sagas_relay_send_timeout (SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS)"),
+            "{e}"
+        );
     }
 
     #[test]
