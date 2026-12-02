@@ -51,7 +51,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -160,7 +160,9 @@ pub struct SagaDispatchRelay {
     settings: RelaySettings,
     metrics: Arc<dyn SagaMetrics>,
     owner: String,
-    in_flight: Mutex<HashMap<String, AbortHandle>>,
+    in_flight: Mutex<HashMap<String, Flight>>,
+    /// Numbers the turns of [`submit`](Self::submit), so a turn only ever touches its own key.
+    turns: AtomicU64,
     permits: Arc<Semaphore>,
     tracker: TaskTracker,
     stopping: CancellationToken,
@@ -195,6 +197,7 @@ impl SagaDispatchRelay {
             metrics,
             owner: uuid::Uuid::new_v4().to_string(),
             in_flight: Mutex::new(HashMap::new()),
+            turns: AtomicU64::new(0),
             tracker: TaskTracker::new(),
             stopping: CancellationToken::new(),
             fail_next_mark: AtomicBool::new(false),
@@ -270,21 +273,36 @@ impl SagaDispatchRelay {
         key: String,
         work: impl Future<Output = usize> + Send + 'static,
     ) -> Option<JoinHandle<usize>> {
-        let mut in_flight = self.in_flight.lock().expect("in-flight lock");
-        if in_flight.contains_key(&key) {
-            return None;
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut in_flight = self.in_flight.lock().expect("in-flight lock");
+            if in_flight.contains_key(&key) {
+                return None;
+            }
+            in_flight.insert(key.clone(), Flight { turn, abort: None });
         }
         let released = InFlight {
             relay: Arc::clone(self),
             key: key.clone(),
+            turn,
         };
+        // Spawned without the lock: a runtime that is shutting down drops the work right here,
+        // and with it the guard, which takes the lock.
         let handle = self.tracker.spawn(async move {
-            // Released however the work ends: done, panicked or aborted.
+            // Released however the work ends: done, panicked, aborted or never run.
             let _released = released;
             let _permit = _released.relay.permits.acquire().await.ok();
             work.await
         });
-        in_flight.insert(key, handle.abort_handle());
+        if let Some(flight) = self
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .get_mut(&key)
+            .filter(|f| f.turn == turn)
+        {
+            flight.abort = Some(handle.abort_handle());
+        }
         Some(handle)
     }
 
@@ -919,18 +937,28 @@ impl SagaDispatchRelay {
                     "Saga dispatch sends are still running {} s after stop; abandoning them (their leases expire)",
                     STOP_JOIN.as_secs()
                 );
-                for handle in this.in_flight.lock().expect("in-flight lock").values() {
-                    handle.abort();
+                for flight in this.in_flight.lock().expect("in-flight lock").values() {
+                    if let Some(abort) = &flight.abort {
+                        abort.abort();
+                    }
                 }
             }
         })
     }
 }
 
-/// A key of [`SagaDispatchRelay::submit`] in flight; dropping it releases the key.
+/// A turn in flight: its number and, once spawned, what aborts it.
+struct Flight {
+    turn: u64,
+    abort: Option<AbortHandle>,
+}
+
+/// A key of [`SagaDispatchRelay::submit`] in flight; dropping it releases the key, when it is
+/// still this turn's.
 struct InFlight {
     relay: Arc<SagaDispatchRelay>,
     key: String,
+    turn: u64,
 }
 
 impl Drop for InFlight {
@@ -941,7 +969,12 @@ impl Drop for InFlight {
             .in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        in_flight.remove(&self.key);
+        if in_flight
+            .get(&self.key)
+            .is_some_and(|f| f.turn == self.turn)
+        {
+            in_flight.remove(&self.key);
+        }
     }
 }
 

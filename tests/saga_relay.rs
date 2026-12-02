@@ -1375,6 +1375,49 @@ async fn a_sender_that_panics_is_a_transient_failure_and_its_saga_is_polled_agai
     assert_eq!(rl.sender.calls().len(), 2);
 }
 
+/// A poll on a runtime that is shutting down (its task list closed: a spawn drops the work at
+/// once, on the polling thread) neither hangs nor leaves the saga in flight: a later poll on a
+/// live runtime sends the entry.
+#[test]
+fn a_poll_while_the_runtime_shuts_down_leaves_nothing_in_flight() {
+    let live = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (rl, relay) = live.block_on(async {
+        let rl = Rl::start().await;
+        rl.record_charge("late", 1000).await;
+        let relay = rl.relay();
+        (rl, relay)
+    });
+    let closed = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let handle = closed.handle().clone();
+    drop(closed);
+
+    let polled = Arc::clone(&relay);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _entered = handle.enter();
+        let dealt = futures::executor::block_on(polled.poll_once()).unwrap();
+        let _ = done.send(dealt);
+    });
+    let dealt = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the poll on a closed runtime ends");
+    assert_eq!(dealt, 0, "nothing ran");
+
+    live.block_on(async {
+        relay.poll_once().await.unwrap();
+        assert!(
+            rl.entry("late:1000").await.dispatched_at_ms.is_some(),
+            "the saga was not left in flight"
+        );
+    });
+}
+
 #[tokio::test]
 async fn transient_failures_back_off_and_become_exhausted_after_the_limit() {
     let rl = Rl::start().await;
