@@ -3821,7 +3821,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3862,7 +3862,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-kafka"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "futures",
  "mongodb",
@@ -3880,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "proc-macro2",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-mongo"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "futures",
  "mongodb",
@@ -3909,7 +3909,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-rabbitmq"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "futures",
  "murmur3",
@@ -3930,7 +3930,7 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-sqlx"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "futures",
