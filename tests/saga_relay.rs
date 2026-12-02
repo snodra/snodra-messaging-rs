@@ -1350,6 +1350,31 @@ async fn a_hung_lease_renewal_does_not_hold_back_the_send_or_its_bound() {
     assert!(hung.failed_at_ms.is_none() && hung.dispatched_at_ms.is_none());
 }
 
+/// A sender that panics is a transient failure, as one that throws: the attempt counts, and the
+/// saga is not left in flight, so a later poll of this relay sends the entry again.
+#[tokio::test]
+async fn a_sender_that_panics_is_a_transient_failure_and_its_saga_is_polled_again() {
+    let rl = Rl::start().await;
+    rl.record_charge("p", 1000).await;
+    rl.sender.script(|_| async { panic!("the sender broke") });
+    let relay = rl.relay();
+
+    relay.poll_once().await.unwrap();
+
+    let entry = rl.entry("p:1000").await;
+    assert_eq!(entry.attempts, 1, "counted as an attempt");
+    assert!(entry.next_attempt_at_ms.is_some() && entry.failed_at_ms.is_none());
+
+    rl.sender.script(|_| async { RawOutcome::Success });
+    rl.store.clock.advance(Duration::from_secs(10));
+    relay.poll_once().await.unwrap();
+    assert!(
+        rl.entry("p:1000").await.dispatched_at_ms.is_some(),
+        "the same relay sent it again"
+    );
+    assert_eq!(rl.sender.calls().len(), 2);
+}
+
 #[tokio::test]
 async fn transient_failures_back_off_and_become_exhausted_after_the_limit() {
     let rl = Rl::start().await;

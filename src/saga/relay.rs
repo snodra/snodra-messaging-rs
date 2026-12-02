@@ -35,6 +35,8 @@
 //!   than the longest the call can take plus 10 s: [`RawCommandSender::send_timeout_for`]) is
 //!   abandoned: the call is cancelled (a local handler's task is aborted) and it is a transient
 //!   failure, retried later with the same key.
+//! - A sender that panics is a transient failure too, as one that fails; a panic anywhere else in
+//!   a saga's turn is logged like an error outside the send, and the saga is due again.
 //! - A send that is alive owns its saga: the lease is renewed every third of
 //!   [`RelaySettings::lease`] while it runs, a saga and a notice already in flight on this
 //!   instance are skipped, and the polling task never waits for sends.
@@ -46,11 +48,13 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::FutureExt;
 use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -270,16 +274,15 @@ impl SagaDispatchRelay {
         if in_flight.contains_key(&key) {
             return None;
         }
-        let this = Arc::clone(self);
-        let released = key.clone();
+        let released = InFlight {
+            relay: Arc::clone(self),
+            key: key.clone(),
+        };
         let handle = self.tracker.spawn(async move {
-            let _permit = this.permits.acquire().await.ok();
-            let dealt = work.await;
-            this.in_flight
-                .lock()
-                .expect("in-flight lock")
-                .remove(&released);
-            dealt
+            // Released however the work ends: done, panicked or aborted.
+            let _released = released;
+            let _permit = _released.relay.permits.acquire().await.ok();
+            work.await
         });
         in_flight.insert(key, handle.abort_handle());
         Some(handle)
@@ -318,7 +321,9 @@ impl SagaDispatchRelay {
             }
         }
         let mut dealt = 0;
-        let outcome: Result<(), MessagingError> = async {
+        // A panic below is the store's (a sender's is caught as its outcome): logged, and the
+        // lease is still released.
+        let outcome: Result<(), MessagingError> = AssertUnwindSafe(async {
             while !self.stopping.is_cancelled() {
                 let Some(entry) = self.next_pending(saga_id).await? else {
                     break;
@@ -339,8 +344,15 @@ impl SagaDispatchRelay {
                 }
             }
             Ok(())
-        }
-        .await;
+        })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| {
+            Err(MessagingError::Storage(format!(
+                "panicked: {}",
+                panic_message(&*panic)
+            )))
+        });
         if let Err(e) = outcome {
             tracing::warn!("Dispatching saga {saga_id} failed, trying again at the next poll: {e}");
         }
@@ -541,14 +553,20 @@ impl SagaDispatchRelay {
                 .unwrap_or_default(),
             ..Default::default()
         };
+        // A sender that panics (also when called) is a transient failure, as one that throws.
         let send = CURRENT.scope(
             ctx,
-            self.commands.send_raw(
-                &entry.type_name,
-                entry.payload.clone().into_bytes(),
-                options,
-                versions,
-            ),
+            AssertUnwindSafe(async {
+                self.commands
+                    .send_raw(
+                        &entry.type_name,
+                        entry.payload.clone().into_bytes(),
+                        options,
+                        versions,
+                    )
+                    .await
+            })
+            .catch_unwind(),
         );
         // A local handler has no other bound; through the hub the bound waits for the hub to give
         // up first. Past it the send is dropped: a local handler's task is aborted, a hub request
@@ -568,12 +586,17 @@ impl SagaDispatchRelay {
             }
         };
         let outcome = tokio::select! {
-            outcome = &mut send => outcome.unwrap_or_else(|_| {
-                RawOutcome::Transient(format!(
+            outcome = &mut send => match outcome {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(panic)) => RawOutcome::Transient(format!(
+                    "the sender panicked: {}",
+                    panic_message(&*panic)
+                )),
+                Err(_) => RawOutcome::Transient(format!(
                     "no answer within {} ms: the call was abandoned and cancelled",
                     bound.as_millis()
-                ))
-            }),
+                )),
+            },
             never = beats => never,
         };
         match outcome {
@@ -902,6 +925,33 @@ impl SagaDispatchRelay {
             }
         })
     }
+}
+
+/// A key of [`SagaDispatchRelay::submit`] in flight; dropping it releases the key.
+struct InFlight {
+    relay: Arc<SagaDispatchRelay>,
+    key: String,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // Never a second panic while unwinding: a poisoned lock still holds the map.
+        let mut in_flight = self
+            .relay
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        in_flight.remove(&self.key);
+    }
+}
+
+/// The text of a panic's payload (a `&str` or a `String`), else a placeholder.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
 }
 
 fn reason_name(reason: FailureReason) -> String {
