@@ -75,9 +75,9 @@ pub struct Config {
     /// dead letters, sagas and idempotent handlers work, a command or unary query of a type the
     /// service handles itself (a shared query type too: no hub spreads it) is answered
     /// in-process, a command or unary query of a type it does not handle fails at once with
-    /// `NoHandler` (`no handler for type <type>`), and a scatter-gather, a stream or a
-    /// subscription fails at once with `HubUnavailable` naming the setting (they need a hub, even
-    /// for an own type). The saga relay delivers a command type this instance handles to its own
+    /// `NoHandler` (`No handler registered for '<type>'`, code `NO_HANDLER`), and a
+    /// scatter-gather, a stream or a subscription fails at once with `HubUnavailable` naming the
+    /// setting (they need a hub, even for an own type). The saga relay delivers a command type this instance handles to its own
     /// handler; any other saga command is a permanent `NO_HANDLER`. Refused together with
     /// [`hub_always_route_through_hub`](Self::hub_always_route_through_hub). For tests and local
     /// runs (`testing::InMemoryStores` turns it off).

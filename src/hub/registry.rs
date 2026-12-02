@@ -698,8 +698,10 @@ impl HandlerRegistry {
         }
     }
 
-    /// Whether `type_name` is an idempotent handler's type: in the builder's copy
-    /// ([`requests`](Self::requests)) it is handled here, but only once the application started.
+    /// Whether `type_name` is an idempotent handler's type (an idempotent command type for a
+    /// command; the list holds idempotent event types too, which no unary request names): in the
+    /// builder's copy ([`requests`](Self::requests)) it is handled here, but only once the
+    /// application started.
     pub(crate) fn is_idempotent(&self, type_name: &str) -> bool {
         self.idempotent.contains(&type_name)
     }

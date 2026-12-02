@@ -327,8 +327,9 @@ impl Dispatcher {
             .expect("a request without a cancel token always gets a reply")
     }
 
-    /// Whether `type_name` is handled here only once the application started (an idempotent
-    /// command type in the builder's copy of the handlers).
+    /// Whether `type_name` is an idempotent handler's type (a command type, for the unary requests
+    /// that ask): in the builder's copy of the handlers it is handled here only once the
+    /// application started.
     pub(crate) fn handles_after_start(&self, type_name: &str) -> bool {
         self.registry.is_idempotent(type_name)
     }

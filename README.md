@@ -27,14 +27,15 @@ them are indistinguishable in front of the server and on the event store.
 
 - **Commands and queries** through Snodra Server, with deadlines, retries and streaming queries. A command or unary
   query of a type the service handles itself (a query not registered as shared) is answered in-process by its own
-  handler, without the hub; `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`
-  (`Config::hub_always_route_through_hub`, or the builder's `always_route_through_hub(true)`) sends it through the hub
-  like any other request. A service without a hub (`SNODRA_SERVER_ENABLED=false`, `Config::hub_enabled`) answers its
-  own types in-process, a shared query too; another type is `NoHandler` at once, and a scatter-gather, stream or
-  subscription is `HubUnavailable` (they need a hub). It refuses to start with
-  `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`, naming both settings. Before `start()`, an idempotent command type of this service is not answered in-process: it
-  goes through the hub like another service's command (its call records are bound by `start()`), so with no hub yet it
-  fails as never sent with `HubUnavailable` at its deadline and its handler does not run. Every call takes its own
+  handler, without the hub; `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true` (`Config::hub_always_route_through_hub`,
+  or the builder's `always_route_through_hub(true)`) sends it through the hub like any other request. A service
+  without a hub (`SNODRA_SERVER_ENABLED=false`, `Config::hub_enabled`) answers its own types in-process, a shared
+  query too; another type is `NoHandler` at once (`No handler registered for '<type>'`), and a scatter-gather,
+  stream or subscription is `HubUnavailable` (they need a hub). It refuses to start with
+  `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`, naming both settings. Before `start()`, an idempotent command type
+  of this service is not answered in-process: it goes through the hub like another service's command (its call
+  records are bound by `start()`), so with no hub yet it fails as never sent with `HubUnavailable` and its handler
+  does not run: at its deadline while a hub is awaited, at once with the hub turned off. Every call takes its own
   retry policy (`SendOptions`, `ScatterOptions`, `StreamOptions`, `SubscriptionOptions`: `retry`, else
   `SNODRA_SERVER_RETRY_*`); a stream or subscription is retried only before its first part.
 - **Connection status**: `await_registered(timeout)` waits until every hub confirmed the registration and fails with

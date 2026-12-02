@@ -960,8 +960,9 @@ struct Entry {
 /// the application started ([`crate::SnodraMessagingBuilder::start`]): every type registered so
 /// far, with its guard. Before `start()`, an idempotent command type of this service is not
 /// answered in-process: it goes through the hub like another service's command (its call records
-/// are bound by `start()`), so with no hub yet it fails as never sent with `HubUnavailable` at its
-/// deadline and its handler does not run. A sender made without the application sends everything
+/// are bound by `start()`), so with no hub yet it fails as never sent with `HubUnavailable` and its
+/// handler does not run: at its deadline while a hub is awaited, at once with the hub turned off
+/// (unless a retry policy retries it until its budget). A sender made without the application sends everything
 /// through the hub.
 pub struct Sender {
     hubs: Arc<HubPool>,
