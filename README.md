@@ -29,7 +29,9 @@ them are indistinguishable in front of the server and on the event store.
   query of a type the service handles itself (a query not registered as shared) is answered in-process by its own
   handler, without the hub; `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`
   (`Config::hub_always_route_through_hub`, or the builder's `always_route_through_hub(true)`) sends it through the hub
-  like any other request. Before `start()`, an idempotent command type of this service is not answered in-process: it
+  like any other request. A service without a hub (`SNODRA_SERVER_ENABLED=false`, `Config::hub_enabled`) answers its
+  own types in-process, a shared query too, and refuses to start with `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`,
+  naming both settings. Before `start()`, an idempotent command type of this service is not answered in-process: it
   goes through the hub like another service's command (its call records are bound by `start()`), so with no hub yet it
   fails as never sent with `HubUnavailable` at its deadline and its handler does not run. Every call takes its own
   retry policy (`SendOptions`, `ScatterOptions`, `StreamOptions`, `SubscriptionOptions`: `retry`, else
