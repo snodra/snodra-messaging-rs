@@ -73,10 +73,10 @@ pub struct Config {
     /// Whether the service connects to the hubs (`SNODRA_SERVER_ENABLED`, default true). Off, it
     /// never connects (`hub_address` must still parse, nothing dials it): events, processors,
     /// dead letters, sagas and idempotent handlers work, a command or unary query of a type the
-    /// service handles itself is still answered in-process (unless
-    /// [`hub_always_route_through_hub`](Self::hub_always_route_through_hub)), and every other
-    /// command, query and subscription sent fails at once with `HubUnavailable` naming the
-    /// setting. The saga relay still delivers a command type this instance handles to its own
+    /// service handles itself (a shared query type too: no hub spreads it) is answered
+    /// in-process, and every other command, query and subscription sent fails at once with
+    /// `HubUnavailable` naming the setting. Refused together with
+    /// [`hub_always_route_through_hub`](Self::hub_always_route_through_hub). The saga relay still delivers a command type this instance handles to its own
     /// handler; any other saga command goes into the relay's retries. For tests and local runs
     /// (`testing::InMemoryStores` turns it off).
     pub hub_enabled: bool,
@@ -86,9 +86,9 @@ pub struct Config {
     /// this instance's handler, without the hub, and its routing key is ignored. On: the hub
     /// routes it like any other request, so a routing key keeps its instance affinity across the
     /// instances of this service, and the request gets the hub's flow control, priorities,
-    /// deadline and metrics. Covers the saga relay's commands too. No effect while the hub is
-    /// turned off ([`hub_enabled`](Self::hub_enabled) false): own types are then answered
-    /// in-process.
+    /// deadline and metrics. Covers the saga relay's commands too. Refused at startup together
+    /// with the hub turned off ([`hub_enabled`](Self::hub_enabled) false): there would be no hub
+    /// to route through.
     pub hub_always_route_through_hub: bool,
     /// How often an `InstanceStatus` goes to every hub (default 5 s, at least 1 ms).
     pub hub_status_interval: Duration,
@@ -928,9 +928,20 @@ impl Config {
                 self.sagas_relay_initial_backoff, self.sagas_relay_max_backoff
             ));
         }
+        self.check_routing()?;
         self.relay_settings().validate()?;
         self.deadline_settings().validate()?;
         self.external_call_settings().validate()
+    }
+
+    /// A service without a hub cannot send every request through a hub.
+    pub(crate) fn check_routing(&self) -> Result<(), MessagingError> {
+        if !self.hub_enabled && self.hub_always_route_through_hub {
+            return Err(MessagingError::InvalidMessage(
+                "a service without a hub (Config::hub_enabled false, SNODRA_SERVER_ENABLED=false) cannot route every request through a hub (Config::hub_always_route_through_hub, the builder's always_route_through_hub(true), SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true): turn one off".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The client certificate (mTLS): both files, no other credential, and a pair the
@@ -2126,6 +2137,34 @@ mod tests {
         assert!(from(&[]).hub_enabled, "on by default");
         assert!(!from(&[("SNODRA_SERVER_ENABLED", "false")]).hub_enabled);
         assert!(try_from(&[("SNODRA_SERVER_ENABLED", "maybe")]).is_err());
+    }
+
+    #[test]
+    fn without_a_hub_routing_everything_through_a_hub_is_refused() {
+        let names = [
+            "hub_enabled",
+            "SNODRA_SERVER_ENABLED",
+            "hub_always_route_through_hub",
+            "always_route_through_hub(true)",
+            "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB",
+        ];
+        let from_env = try_from(&[
+            ("SNODRA_SERVER_ENABLED", "false"),
+            ("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "true"),
+        ])
+        .unwrap_err()
+        .to_string();
+        let mut c = Config::new("svc", "static://127.0.0.1:1");
+        c.hub_enabled = false;
+        c.hub_always_route_through_hub = true;
+        let from_code = c.validate().unwrap_err().to_string();
+        assert_eq!(from_env, from_code, "the same refusal");
+        for name in names {
+            assert!(from_code.contains(name), "{name}: {from_code}");
+        }
+        // Either one alone is fine.
+        assert!(try_from(&[("SNODRA_SERVER_ENABLED", "false")]).is_ok());
+        assert!(try_from(&[("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "true")]).is_ok());
     }
 
     #[test]

@@ -939,9 +939,11 @@ struct Entry {
 
 /// Sends commands and queries through the hub. Replies arrive through [`Sender::on_inbound`].
 ///
-/// Local dispatch: a command, or a unary query of a type not registered as shared, that this
-/// instance handles itself is answered in-process by its handler, without the hub, unless
-/// [`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub) is set.
+/// Local dispatch: a command, or a unary query of a type not registered as shared (a shared one
+/// too while the hub is turned off: no hub spreads it), that this instance handles itself is
+/// answered in-process by its handler, without the hub, unless
+/// [`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub) is set
+/// (refused at startup with the hub turned off).
 /// The handler answers it exactly as it would answer the request through the hub: the payload and
 /// the reply go through the codec, the request carries the same headers (the correlation id, the
 /// trace parent, the bearer token the hub path would send, [`SendOptions::headers`]), the identity
@@ -1030,7 +1032,7 @@ impl Sender {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|local| local.answers_locally(kind, type_name))
+            .filter(|local| local.answers_locally(kind, type_name, self.hub_turned_off()))
             .cloned()
     }
 
@@ -1101,7 +1103,7 @@ impl Sender {
     }
 
     /// Sends a unary query: answered in-process when this instance handles its type and did not
-    /// register it as shared (see the type's docs), else through the hub.
+    /// register it as shared, or the hub is turned off (see the type's docs), else through the hub.
     pub async fn send_query<Q: Query>(
         &self,
         query: &Q,

@@ -83,11 +83,13 @@ impl InMemoryStores {
     }
 
     /// A configuration for `service` in this mode: its events on this pair's source and the hub
-    /// turned off ([`Config::hub_enabled`] false: nothing connects or logs reconnects; every
-    /// command, query and subscription sent fails at once, those to the service's own handlers
-    /// included; the saga relay still delivers a command type the instance handles to its own
-    /// handler, and any other saga command goes into the relay's retries). The relay needs no short poll: the in-memory
-    /// store wakes it on every append.
+    /// turned off ([`Config::hub_enabled`] false: nothing connects or logs reconnects; a command
+    /// or unary query of a type the service handles itself, shared or not, is answered by its
+    /// handler in-process, and any other command, query and subscription sent fails at once; the
+    /// saga relay delivers a command type the instance handles to its own handler, any other saga
+    /// command is a permanent `NO_HANDLER`). Do not set
+    /// [`Config::hub_always_route_through_hub`] on it: the start refuses the pair. The relay needs
+    /// no short poll: the in-memory store wakes it on every append.
     pub fn config(&self, service: &str) -> Config {
         let mut config = Config::new(service, "static://127.0.0.1:1");
         config.events_source = self.source.clone();

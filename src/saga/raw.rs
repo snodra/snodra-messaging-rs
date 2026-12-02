@@ -214,10 +214,10 @@ impl RawCommandSender for LocalRawCommandSender {
 /// its own handler directly, with no hub (the adapter lives in the service that owns the saga);
 /// every other type goes through the hub ([`Sender::send_raw`]), where `NO_HANDLER` is transient.
 /// With [`always_through_hub`](Self::always_through_hub)
-/// ([`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub)) every
-/// command goes through the hub. While the hub is turned off
-/// ([`Config::hub_enabled`](crate::Config::hub_enabled) false) every command is this service's
-/// own: one none of its handlers takes is a permanent `NO_HANDLER`.
+/// ([`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub), which
+/// the application refuses with the hub turned off) every command goes through the hub. While the
+/// hub is turned off ([`Config::hub_enabled`](crate::Config::hub_enabled) false) every command is
+/// this service's own: one none of its handlers takes is a permanent `NO_HANDLER`.
 pub struct LocalFirstSender {
     local: LocalRawCommandSender,
     hub: Arc<Sender>,
@@ -266,9 +266,9 @@ impl RawCommandSender for LocalFirstSender {
 }
 
 impl LocalFirstSender {
-    /// Delivered to this instance's own handler: one it handles (unless every command goes
-    /// through the hub), or any while the hub is turned off.
+    /// Delivered to this instance's own handler unless every command goes through the hub: one
+    /// it handles, or any while the hub is turned off.
     fn handled_here(&self, type_name: &str) -> bool {
-        self.hub.hub_turned_off() || (!self.through_hub && self.local.handles(type_name))
+        !self.through_hub && (self.hub.hub_turned_off() || self.local.handles(type_name))
     }
 }

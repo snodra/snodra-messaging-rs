@@ -329,8 +329,13 @@ impl Dispatcher {
 
     /// Whether a unary request this instance sends is answered here in-process (see
     /// [`HandlerRegistry`]'s local dispatch rule).
-    pub(crate) fn answers_locally(&self, kind: RequestKind, type_name: &str) -> bool {
-        self.registry.answers_locally(kind, type_name)
+    pub(crate) fn answers_locally(
+        &self,
+        kind: RequestKind,
+        type_name: &str,
+        without_hub: bool,
+    ) -> bool {
+        self.registry.answers_locally(kind, type_name, without_hub)
     }
 
     /// A unary request this instance sends to its own handler, answered in-process as

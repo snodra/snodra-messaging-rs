@@ -365,22 +365,86 @@ impl snodra_messaging::Command for Ship {
     type Reply = ();
 }
 
-/// With the hub turned off, routing everything through the hub has no effect: an own command
-/// sent by the application and an own command sent by a saga's relay are both delivered to
-/// this instance's handler.
+/// The refusal of a service without a hub that should route everything through a hub: it names
+/// both settings.
+fn names_both_settings(e: &MessagingError) -> bool {
+    let m = e.to_string();
+    [
+        "hub_enabled",
+        "SNODRA_SERVER_ENABLED",
+        "hub_always_route_through_hub",
+        "always_route_through_hub(true)",
+        "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB",
+    ]
+    .iter()
+    .all(|name| m.contains(name))
+}
+
+/// With the hub turned off, routing everything through a hub cannot be done: the service does
+/// not start, whether the setting is in the configuration or given to the builder.
 #[tokio::test]
-async fn with_the_hub_off_the_routing_option_changes_nothing() {
+async fn with_the_hub_off_always_routing_through_the_hub_is_refused_at_startup() {
+    let stores = InMemoryStores::new();
+    let mut config = stores.config("zero");
+    config.hub_always_route_through_hub = true;
+    let refused = SnodraMessaging::builder(config).await.err().unwrap();
+    assert!(names_both_settings(&refused), "{refused}");
+
+    let refused = stores
+        .install(
+            SnodraMessaging::builder(stores.config("zero"))
+                .await
+                .unwrap(),
+        )
+        .always_route_through_hub(true)
+        .start()
+        .await
+        .err()
+        .unwrap();
+    assert!(names_both_settings(&refused), "{refused}");
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
+struct Stock {
+    item: String,
+}
+message_type!(Stock, "zero.Stock");
+impl snodra_messaging::Query for Stock {
+    type Reply = u32;
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
+struct Everywhere {}
+message_type!(Everywhere, "zero.Everywhere");
+impl snodra_messaging::Query for Everywhere {
+    type Reply = u32;
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
+struct Nobody {}
+message_type!(Nobody, "zero.Nobody");
+impl snodra_messaging::Query for Nobody {
+    type Reply = u32;
+}
+
+/// With the hub turned off, the service answers its own types in-process: a command, a query, a
+/// shared query (no hub can spread it, the instance's own answer is the answer), and a command a
+/// saga sends to a type it handles; a type nobody here handles fails at once, sent nowhere.
+#[tokio::test]
+async fn with_the_hub_off_own_types_are_answered_in_process() {
     #[derive(Default, Serialize, Deserialize, MessageSchema)]
     struct Shipping {
         order: String,
     }
     let stores = InMemoryStores::new();
-    let mut config = stores.config("zero");
-    config.hub_always_route_through_hub = true;
     let shipped: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = Arc::clone(&shipped);
     let app = stores
-        .install(SnodraMessaging::builder(config).await.unwrap())
+        .install(
+            SnodraMessaging::builder(stores.config("zero"))
+                .await
+                .unwrap(),
+        )
         .command::<Ship, _, _>(move |c, _| {
             let seen = Arc::clone(&seen);
             async move {
@@ -388,6 +452,8 @@ async fn with_the_hub_off_the_routing_option_changes_nothing() {
                 Ok(())
             }
         })
+        .query::<Stock, _, _>(|q, _| async move { Ok(q.item.len() as u32) })
+        .shared_query::<Everywhere, _, _>(|_, _| async move { Ok(42) })
         .saga::<Shipping>("zero.Shipping", |saga| {
             saga.start_on::<OrderPlaced>(
                 "order",
@@ -417,6 +483,23 @@ async fn with_the_hub_off_the_routing_option_changes_nothing() {
         )
         .await
         .unwrap();
+    let stock: u32 = app
+        .queries()
+        .send_query(
+            &Stock {
+                item: "chair".into(),
+            },
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stock, 5);
+    let shared: u32 = app
+        .queries()
+        .send_query(&Everywhere {}, SendOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(shared, 42, "the instance's own answer");
     stores
         .publish(
             &OrderPlaced {
@@ -434,5 +517,17 @@ async fn with_the_hub_off_the_routing_option_changes_nothing() {
     .await
     .expect("both delivered");
     assert_eq!(*shipped.lock().unwrap(), ["direct", "o-9"]);
+
+    let started = std::time::Instant::now();
+    let e = app
+        .queries()
+        .send_query(&Nobody {}, SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, MessagingError::HubUnavailable(why) if why.contains("SNODRA_SERVER_ENABLED")),
+        "{e:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
     app.shutdown().await;
 }

@@ -161,6 +161,11 @@ impl SnodraMessaging {
             config.instance_id.clone(),
             tx,
         )?;
+        if !config.hub_enabled {
+            // Before any send: the builder's sender answers what this service handles in-process
+            // and fails anything else at once.
+            hubs.turn_off();
+        }
         let sender = Sender::with_pool(
             Arc::clone(&hubs),
             SenderSettings {
@@ -447,7 +452,7 @@ impl SnodraMessagingBuilder {
     /// The builder's sender answers the command and query types registered so far in-process
     /// (see [`Sender`]), before the start as after it, unless every request goes through the hub.
     fn answering_locally(self) -> Self {
-        let through_hub = self.config.hub_always_route_through_hub && self.config.hub_enabled;
+        let through_hub = self.config.hub_always_route_through_hub;
         let local = (!through_hub).then(|| {
             Arc::new(local_dispatcher(
                 &self.config,
@@ -799,7 +804,8 @@ impl SnodraMessagingBuilder {
 
     /// Sends every command and query through the hub, also one of a type this instance handles
     /// itself ([`Config::hub_always_route_through_hub`], `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB`;
-    /// off by default: such a request is answered in-process).
+    /// off by default: such a request is answered in-process). With the hub turned off
+    /// ([`Config::hub_enabled`] false) [`start`](Self::start) refuses it, naming both settings.
     pub fn always_route_through_hub(mut self, on: bool) -> Self {
         self.config.hub_always_route_through_hub = on;
         self.answering_locally()
@@ -896,6 +902,8 @@ impl SnodraMessagingBuilder {
             return Err(e);
         }
         let saga_types = validate_registrations(sagas)?;
+        // The builder's `always_route_through_hub` came after the configuration was validated.
+        config.check_routing()?;
         // A guard judges the caller's identity, and only a verified token is one.
         let guarded = registry.guarded_types();
         if !guarded.is_empty() && config.jwks_url.is_none() {
@@ -1108,12 +1116,10 @@ impl SnodraMessagingBuilder {
             ..registry.type_lists()
         });
         // The requests this instance sends to its own types are answered in-process by the
-        // application's dispatcher from now on. Routing everything through the hub means nothing
-        // while the hub is turned off.
-        let through_hub = config.hub_always_route_through_hub && config.hub_enabled;
+        // application's dispatcher from now on.
+        let through_hub = config.hub_always_route_through_hub;
         sender.answer_locally((!through_hub).then(|| Arc::clone(&dispatcher)));
         if !config.hub_enabled {
-            hubs.turn_off();
             tracing::info!("the hub is turned off (SNODRA_SERVER_ENABLED=false): not connecting");
         }
         hubs.start();
