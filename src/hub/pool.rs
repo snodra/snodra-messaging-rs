@@ -413,7 +413,9 @@ impl HubPool {
 
     /// Turns the pool off before [`start`](Self::start): it never connects, and a send fails at
     /// once with `HubUnavailable` naming `SNODRA_SERVER_ENABLED`, also one already waiting for a
-    /// hub.
+    /// hub. (The application's sender answers a unary request of a type nobody handles here
+    /// `NoHandler` before it reaches the pool: only gathers, streams and subscriptions, which
+    /// need a hub, get this error then.)
     pub fn turn_off(&self) {
         self.off.store(true, Ordering::SeqCst);
         self.changes.send_modify(|n| *n += 1);

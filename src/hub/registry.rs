@@ -522,7 +522,8 @@ impl HandlerRegistry {
             shared: self.shared.clone(),
             events: HashMap::new(),
             guards: self.guards.clone(),
-            idempotent: Vec::new(),
+            // Kept to tell "handled after the start" from "not handled here".
+            idempotent: self.idempotent.clone(),
             contracts: self.contracts.clone(),
             consumers: Vec::new(),
         }
@@ -695,6 +696,12 @@ impl HandlerRegistry {
             }
             crate::proto::RequestKind::Unspecified => false,
         }
+    }
+
+    /// Whether `type_name` is an idempotent handler's type: in the builder's copy
+    /// ([`requests`](Self::requests)) it is handled here, but only once the application started.
+    pub(crate) fn is_idempotent(&self, type_name: &str) -> bool {
+        self.idempotent.contains(&type_name)
     }
 
     /// The contracts of the command and query handlers registered here, sorted by type.

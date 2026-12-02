@@ -282,10 +282,11 @@ async fn paused_time_moves_the_applications_clock() {
     app.shutdown().await;
 }
 
-/// With the hub turned off, nothing connects, and a command to another service fails at once,
-/// naming the setting.
+/// With the hub turned off, nothing connects, and a command nobody here handles fails at once as
+/// no handler (permanent: no hub will ever bring an owner, so it is not retried even with a
+/// policy).
 #[tokio::test]
-async fn without_a_hub_a_command_fails_at_once_naming_the_setting() {
+async fn without_a_hub_a_command_nobody_handles_is_no_handler_at_once() {
     let logs = support::logs::Captured::default();
     let _guard = logs.install();
     let stores = InMemoryStores::new();
@@ -305,15 +306,44 @@ async fn without_a_hub_a_command_fails_at_once_naming_the_setting() {
             &PlaceOrder {
                 order: "o-1".into(),
             },
+            SendOptions {
+                retry: Some(snodra_messaging::RetryPolicy {
+                    max_attempts: 5,
+                    initial_backoff: Duration::from_millis(300),
+                    ..Default::default()
+                }),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, MessagingError::NoHandler { type_name, detail: None } if type_name == "zero.PlaceOrder"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "No handler registered for 'zero.PlaceOrder'"
+    );
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    // The builder's sender says the same before the start, with no handler registered yet.
+    let builder = SnodraMessaging::builder(stores.config("zero"))
+        .await
+        .unwrap();
+    let early = builder
+        .sender()
+        .send_command(
+            &PlaceOrder {
+                order: "o-2".into(),
+            },
             SendOptions::default(),
         )
         .await
         .unwrap_err();
     assert!(
-        matches!(&refused, MessagingError::HubUnavailable(why) if why.contains("SNODRA_SERVER_ENABLED")),
-        "{refused:?}"
+        matches!(early, MessagingError::NoHandler { .. }),
+        "{early:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(1), "at once");
     assert!(!app.await_hub(Duration::from_millis(300)).await);
     app.shutdown().await;
     assert!(
@@ -525,9 +555,92 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&e, MessagingError::HubUnavailable(why) if why.contains("SNODRA_SERVER_ENABLED")),
+        matches!(&e, MessagingError::NoHandler { type_name, detail: None } if type_name == "zero.Nobody"),
         "{e:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    app.shutdown().await;
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
+struct Export {}
+message_type!(Export, "zero.Export");
+impl snodra_messaging::StreamingQuery for Export {
+    type Item = u32;
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, MessageSchema)]
+struct Watch {}
+message_type!(Watch, "zero.Watch");
+impl snodra_messaging::SubscriptionQuery for Watch {
+    type Initial = u32;
+    type Update = u32;
+}
+
+/// With the hub turned off, a scatter-gather, a stream and a subscription need a hub, also of a
+/// type the service handles itself: each fails at once with `HubUnavailable` naming the setting,
+/// and no handler runs.
+#[tokio::test]
+async fn with_the_hub_off_a_gather_a_stream_and_a_subscription_need_a_hub() {
+    use futures::StreamExt;
+    use snodra_messaging::hub::{ScatterOptions, StreamOptions, SubscriptionOptions};
+    let stores = InMemoryStores::new();
+    let ran: Arc<Mutex<u32>> = Arc::default();
+    let (r1, r2, r3) = (Arc::clone(&ran), Arc::clone(&ran), Arc::clone(&ran));
+    let app = stores
+        .install(
+            SnodraMessaging::builder(stores.config("zero"))
+                .await
+                .unwrap(),
+        )
+        .shared_query::<Everywhere, _, _>(move |_, _| {
+            *r1.lock().unwrap() += 1;
+            async move { Ok(42) }
+        })
+        .streaming_query::<Export, _, _, _>(move |_, _| {
+            *r2.lock().unwrap() += 1;
+            async move { Ok(futures::stream::iter([Ok(1u32)])) }
+        })
+        .subscription_query::<Watch, _, _>(move |_, _| {
+            *r3.lock().unwrap() += 1;
+            async move { Ok(1) }
+        })
+        .start()
+        .await
+        .unwrap();
+    let needs_hub = |e: &MessagingError| matches!(e, MessagingError::HubUnavailable(why) if why.contains("SNODRA_SERVER_ENABLED"));
+    let started = std::time::Instant::now();
+    let e = app
+        .queries()
+        .scatter_gather(&Everywhere {}, ScatterOptions::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(needs_hub(&e), "{e:?}");
+    let parts: Vec<_> = app
+        .queries()
+        .scatter_gather_stream(&Everywhere {}, ScatterOptions::default())
+        .collect()
+        .await;
+    assert!(
+        matches!(parts.as_slice(), [Err(e)] if needs_hub(e)),
+        "{parts:?}"
+    );
+    let e = app
+        .queries()
+        .stream(&Export {}, StreamOptions::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(needs_hub(&e), "{e:?}");
+    let e = app
+        .sender()
+        .subscribe(&Watch {}, SubscriptionOptions::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(needs_hub(&e), "{e:?}");
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    assert_eq!(*ran.lock().unwrap(), 0, "no handler ran");
     app.shutdown().await;
 }

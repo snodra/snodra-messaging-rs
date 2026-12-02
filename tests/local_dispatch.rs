@@ -485,7 +485,7 @@ async fn local_calls_are_not_bounded_by_the_handler_permits() {
 }
 
 /// With the hub turned off, the instance's own handlers still answer; another service's command
-/// fails at once.
+/// fails at once as no handler.
 #[tokio::test]
 async fn with_the_hub_turned_off_own_handlers_still_answer() {
     let (hub, jwks) = (hub().await, jwks().await);
@@ -504,7 +504,11 @@ async fn with_the_hub_turned_off_own_handlers_still_answer() {
         .send_command(&Elsewhere {}, SendOptions::default())
         .await
         .unwrap_err();
-    assert!(matches!(e, MessagingError::HubUnavailable(_)), "{e:?}");
+    assert!(
+        matches!(&e, MessagingError::NoHandler { type_name, .. } if type_name == "local.Elsewhere"),
+        "{e:?}"
+    );
+    assert!(hub.requests().await.is_empty(), "sent to no hub");
     app.shutdown().await;
 }
 
@@ -583,6 +587,35 @@ async fn before_start_an_idempotent_command_goes_through_the_hub() {
     assert!(matches!(e, MessagingError::HubUnavailable(_)), "{e:?}");
     assert!(started.elapsed() >= Duration::from_millis(250));
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the handler did not run");
+}
+
+/// With the hub turned off as well, an idempotent command type of this service is not "no
+/// handler" before `start` (it is handled once started): it fails as never sent, at once.
+#[tokio::test]
+async fn before_start_without_a_hub_an_idempotent_command_is_never_sent_not_no_handler() {
+    let (hub, jwks) = (hub().await, jwks().await);
+    let mut config = config(&hub, &jwks);
+    config.hub_enabled = false;
+    let builder = SnodraMessaging::builder(config)
+        .await
+        .unwrap()
+        .idempotent_command::<Slow, _, _>(IdempotencyKey::default(), false, |_, _| async move {
+            Ok(())
+        });
+    let sender = builder.sender();
+    let e = sender
+        .send_command(&Slow {}, SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, MessagingError::HubUnavailable(why) if why.contains("SNODRA_SERVER_ENABLED")),
+        "{e:?}"
+    );
+    let e = sender
+        .send_command(&Elsewhere {}, SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, MessagingError::NoHandler { .. }), "{e:?}");
 }
 
 /// With "always route through the hub" nothing is answered in-process before `start` either.

@@ -85,7 +85,8 @@ impl InMemoryStores {
     /// A configuration for `service` in this mode: its events on this pair's source and the hub
     /// turned off ([`Config::hub_enabled`] false: nothing connects or logs reconnects; a command
     /// or unary query of a type the service handles itself, shared or not, is answered by its
-    /// handler in-process, and any other command, query and subscription sent fails at once; the
+    /// handler in-process, any other command or unary query fails at once with `NoHandler`, and a
+    /// scatter-gather, stream or subscription fails at once with `HubUnavailable`; the
     /// saga relay delivers a command type the instance handles to its own handler, any other saga
     /// command is a permanent `NO_HANDLER`). Do not set
     /// [`Config::hub_always_route_through_hub`] on it: the start refuses the pair. The relay needs

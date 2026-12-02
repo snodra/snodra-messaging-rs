@@ -943,7 +943,10 @@ struct Entry {
 /// too while the hub is turned off: no hub spreads it), that this instance handles itself is
 /// answered in-process by its handler, without the hub, unless
 /// [`Config::hub_always_route_through_hub`](crate::Config::hub_always_route_through_hub) is set
-/// (refused at startup with the hub turned off).
+/// (refused at startup with the hub turned off). While the hub is turned off, a command or unary
+/// query of a type nobody here handles fails at once with `NoHandler`, never retried; a
+/// scatter-gather, a stream or a subscription fails at once with `HubUnavailable` (they need a
+/// hub).
 /// The handler answers it exactly as it would answer the request through the hub: the payload and
 /// the reply go through the codec, the request carries the same headers (the correlation id, the
 /// trace parent, the bearer token the hub path would send, [`SendOptions::headers`]), the identity
@@ -1036,6 +1039,22 @@ impl Sender {
             .cloned()
     }
 
+    /// What a command or unary query of `type_name` that no handler here answers fails with while
+    /// the hub is turned off: `NoHandler` at once, never retried (no hub will bring an owner).
+    /// `None` with a hub, for a sender made without the application (no own handlers), and before
+    /// the start for an idempotent command type of this service (handled once started: it fails
+    /// as never sent, `HubUnavailable`).
+    fn no_handler_without_hub(&self, type_name: &str) -> Option<MessagingError> {
+        if !self.hub_turned_off() {
+            return None;
+        }
+        let local = self.local.read().unwrap_or_else(|e| e.into_inner());
+        local
+            .as_ref()
+            .filter(|local| !local.handles_after_start(type_name))
+            .map(|_| MessagingError::no_handler(type_name))
+    }
+
     /// One unary request to this instance's own handler, in-process (see the type's docs): the
     /// reply's payload, or the error the hub path would give.
     async fn local_request(
@@ -1091,6 +1110,9 @@ impl Sender {
                 .await?;
             return codec::decode_reply(&reply);
         }
+        if let Some(e) = self.no_handler_without_hub(C::TYPE) {
+            return Err(e);
+        }
         let started = Instant::now();
         let reply = match codec::encode(command) {
             Ok(payload) => {
@@ -1116,6 +1138,9 @@ impl Sender {
                 .local_request(&local, RequestKind::Query, Q::TYPE, payload, opts, versions)
                 .await?;
             return codec::decode_reply(&reply);
+        }
+        if let Some(e) = self.no_handler_without_hub(Q::TYPE) {
+            return Err(e);
         }
         let started = Instant::now();
         let reply = match codec::encode(query) {

@@ -327,6 +327,12 @@ impl Dispatcher {
             .expect("a request without a cancel token always gets a reply")
     }
 
+    /// Whether `type_name` is handled here only once the application started (an idempotent
+    /// command type in the builder's copy of the handlers).
+    pub(crate) fn handles_after_start(&self, type_name: &str) -> bool {
+        self.registry.is_idempotent(type_name)
+    }
+
     /// Whether a unary request this instance sends is answered here in-process (see
     /// [`HandlerRegistry`]'s local dispatch rule).
     pub(crate) fn answers_locally(

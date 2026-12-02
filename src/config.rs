@@ -74,11 +74,13 @@ pub struct Config {
     /// never connects (`hub_address` must still parse, nothing dials it): events, processors,
     /// dead letters, sagas and idempotent handlers work, a command or unary query of a type the
     /// service handles itself (a shared query type too: no hub spreads it) is answered
-    /// in-process, and every other command, query and subscription sent fails at once with
-    /// `HubUnavailable` naming the setting. Refused together with
-    /// [`hub_always_route_through_hub`](Self::hub_always_route_through_hub). The saga relay still delivers a command type this instance handles to its own
-    /// handler; any other saga command goes into the relay's retries. For tests and local runs
-    /// (`testing::InMemoryStores` turns it off).
+    /// in-process, a command or unary query of a type it does not handle fails at once with
+    /// `NoHandler` (`no handler for type <type>`), and a scatter-gather, a stream or a
+    /// subscription fails at once with `HubUnavailable` naming the setting (they need a hub, even
+    /// for an own type). The saga relay delivers a command type this instance handles to its own
+    /// handler; any other saga command is a permanent `NO_HANDLER`. Refused together with
+    /// [`hub_always_route_through_hub`](Self::hub_always_route_through_hub). For tests and local
+    /// runs (`testing::InMemoryStores` turns it off).
     pub hub_enabled: bool,
     /// Send every command and query through the hub, also one of a type this instance handles
     /// itself (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB`, default false). Off: such a request (a
@@ -673,7 +675,8 @@ impl Config {
     /// `hub_tls` client certificate without its key (or the reverse), together with a static hub
     /// token or `hub_oauth2`, or one the hub would refuse (unreadable files, a key that is not the
     /// certificate's, a leaf that does not carry exactly one `snodra://service/<service_name>`
-    /// URI SAN, an expired one).
+    /// URI SAN, an expired one), or `hub_enabled` false together with
+    /// `hub_always_route_through_hub` (a service without a hub cannot route through one).
     /// Called by `from_env` and by `SnodraMessaging::builder`; error
     /// messages never carry the token.
     pub fn validate(&self) -> Result<(), MessagingError> {

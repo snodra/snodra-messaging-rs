@@ -184,7 +184,7 @@ impl SnodraMessaging {
         let resolver = Arc::new(
             IdentityResolver::new(verifier).with_roles_claim(&config.security_roles_claim),
         );
-        Ok(SnodraMessagingBuilder {
+        let builder = SnodraMessagingBuilder {
             resolver,
             registry: HandlerRegistry::new(),
             store: None,
@@ -204,7 +204,9 @@ impl SnodraMessaging {
             processor_errors: Vec::new(),
             reset_handlers: Vec::new(),
             config,
-        })
+        };
+        // From the start: with the hub turned off, a type nobody here handles is no handler.
+        Ok(builder.answering_locally())
     }
 
     /// The dead-letter admin API: list, get, count, retry, retry_all and discard the
