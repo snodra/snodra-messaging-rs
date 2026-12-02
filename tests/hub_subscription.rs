@@ -1320,6 +1320,79 @@ async fn a_subscription_handler_decodes_before_its_role_rule() {
     a.shutdown().await;
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, MessageSchema)]
+struct Mine {
+    owner: String,
+}
+message_type!(Mine, "t.Mine");
+impl SubscriptionQuery for Mine {
+    type Initial = ();
+    type Update = ();
+}
+
+/// A guard that reads the message (`Guard::message`) gets the decoded subscription query: the
+/// owner's subscription opens, another caller's is `PERMISSION_DENIED`, an anonymous one
+/// `UNAUTHENTICATED`, and a query that does not decode is `INVALID_REQUEST`.
+#[tokio::test]
+async fn a_message_guard_reads_the_decoded_subscription_query() {
+    let hub = FakeHub::start().await;
+    let probe = Arc::new(Probe::default());
+    let mut r = registry("a1", &probe);
+    r.subscription_query::<Mine, _, _>(|_, _| async move { Ok(()) });
+    r.requires::<Mine>(Guard::message::<Mine>(|id, _, query| {
+        id.user_id.as_deref() == Some(query.owner.as_str())
+    }));
+    let (resolver, _jwks) = support::verifying_resolver().await;
+    let a = node_wired(
+        &hub.address(),
+        "svc-a",
+        "a1",
+        r,
+        4,
+        SenderSettings::default(),
+        None,
+        Wiring {
+            resolver: Some(resolver),
+            ..Wiring::default()
+        },
+    )
+    .await;
+    let user = support::bearer(&["user"]); // subject u-1
+    for (id, payload, caller) in [
+        ("own#1", &br#"{"owner":"u-1"}"#[..], Some(&user)),
+        ("other#1", &br#"{"owner":"u-2"}"#[..], Some(&user)),
+        ("anon#1", &br#"{"owner":"u-1"}"#[..], None),
+        ("bad#1", &b"[1]"[..], Some(&user)),
+    ] {
+        let mut msg = forwarded(id, "t.Mine", payload, true);
+        if let (Some(server_message::Message::Request(r)), Some(caller)) =
+            (msg.message.as_mut(), caller)
+        {
+            r.headers.insert("authorization".into(), caller.clone());
+        }
+        hub.send_to_clients(msg).await;
+    }
+    eventually("three refusals", async || hub.ends().len() == 3).await;
+    let code = |id: &str| {
+        hub.ends()
+            .iter()
+            .find(|(_, e)| e.request_id == id)
+            .and_then(|(_, e)| end_code(e))
+    };
+    assert_eq!(code("other#1"), Some(ErrorCode::PermissionDenied));
+    assert_eq!(code("anon#1"), Some(ErrorCode::Unauthenticated));
+    assert_eq!(code("bad#1"), Some(ErrorCode::InvalidRequest));
+    assert!(
+        hub.ends().iter().all(|(_, e)| e.request_id != "own#1"),
+        "the owner's subscription is not refused"
+    );
+    eventually("the owner's subscription is open", async || {
+        a.emitter.open_subscriptions() == 1
+    })
+    .await;
+    a.shutdown().await;
+}
+
 /// A node whose subscription requests wait at `gate` before their identity check.
 async fn gated_owner(hub: &FakeHub, gate: &Gate, max_subscriptions: Option<usize>) -> Node {
     node_wired(
