@@ -663,7 +663,11 @@ async fn two_hubs_share_one_token_and_one_fetch() {
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
 
     let jwts: Vec<_> = [&a, &b]
         .into_iter()
@@ -693,7 +697,11 @@ async fn after_the_pool_shuts_down_the_provider_asks_the_idp_for_nothing_more() 
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     pool.shutdown().await;
 
     let requests = idp.token_request_count().await;
@@ -766,7 +774,11 @@ async fn a_refreshed_token_goes_to_every_hub() {
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     let registered = jwt_of(&a.registers().await[0]).unwrap();
 
     until("the refreshes", Duration::from_secs(8), || {
@@ -1253,5 +1265,58 @@ async fn the_auth_status_carries_the_token_fetch_counts() {
         }
     );
     assert_eq!(counts, provider.stats());
+    hub.stop();
+}
+
+/// No access token can be had for a hub: the wait for every hub ends at once with that refusal,
+/// naming the hub it does not connect to; once the endpoint answers again the wait succeeds.
+#[tokio::test]
+async fn a_token_endpoint_that_refuses_ends_the_wait_for_every_hub() {
+    let idp = Idp::start("svc", "the-real-secret").await;
+    let hub = FakeHub::start().await;
+    jwt_hub_acl(&hub);
+    let provider = provider(&idp);
+    let (tx, _rx) = mpsc::channel::<Inbound>(16);
+    let instance = uuid::Uuid::new_v4().to_string();
+    let pool = HubPool::new(
+        jwt_settings(hub.address(), &provider),
+        "svc".into(),
+        instance.clone(),
+        tx,
+    )
+    .unwrap();
+    pool.start();
+    let started = std::time::Instant::now();
+    let refused = pool.await_all_registered(Duration::from_secs(15)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let target = hub.address().trim_start_matches("static://").to_string();
+    let Err(snodra_messaging::MessagingError::HubRegistrationRejected(message)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        message.starts_with(&format!(
+            "no access token for svc ({instance}), not connecting to {target}: "
+        )),
+        "{message}"
+    );
+    assert!(message.contains("invalid_client"), "{message}");
+    assert!(!message.contains("the-real-secret") && !message.contains(SECRET));
+
+    idp.set_secret(SECRET);
+    // The refusal stands until the hub accepts a registration again.
+    until("registered again", Duration::from_secs(5), || {
+        !pool.hub_ids().is_empty()
+    })
+    .await;
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
+    pool.shutdown().await;
     hub.stop();
 }

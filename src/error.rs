@@ -92,6 +92,18 @@ impl MessagingError {
         }
     }
 
+    /// A handler's refusal with a plain message (`Err(MessagingError::handler_failed("the order
+    /// is already shipped"))`): the caller reads `HANDLER_ERROR` with exactly `message`, no type
+    /// or variant prefix, and details `[]` (an empty JSON list), and gets a
+    /// [`RemoteHandler`](Self::RemoteHandler) that says `message` as it is.
+    pub fn handler_failed(message: impl Into<String>) -> MessagingError {
+        Self::RemoteHandler {
+            type_name: String::new(),
+            message: message.into(),
+            details: b"[]".to_vec(),
+        }
+    }
+
     /// The `NO_HANDLER` of a hub: its message is kept when it names the live versions of the
     /// contract (it contains `"; live: "`), else the error is the plain one.
     fn no_handler_with(type_name: &str, message: &str) -> Self {

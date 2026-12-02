@@ -599,8 +599,11 @@ async fn the_relays_sends_carry_no_authorization() {
     );
 }
 
+/// A raw send takes `options.retry` as a typed send does (without one, the configured policy);
+/// the relay passes `RetryPolicy::NONE` (it owns the backoff and the attempt limit), so one of its
+/// sends is one request, through `LocalFirstSender` as through the sender.
 #[tokio::test]
-async fn the_retry_policy_of_a_raw_send_is_none() {
+async fn a_raw_send_takes_the_retry_of_its_options() {
     let hub = FakeHub::start().await;
     hub.set_responder(|req| Some(hub_error(&req, ErrorCode::ResourceExhausted, "queue full")))
         .await;
@@ -617,23 +620,31 @@ async fn the_retry_policy_of_a_raw_send_is_none() {
         },
     )
     .await;
+    let raw = |retry: Option<RetryPolicy>| SendOptions {
+        retry,
+        ..SendOptions::default()
+    };
+    let first = LocalFirstSender::new(Arc::new(HandlerRegistry::new()), Arc::clone(&sender));
 
-    // The configured policy is live: an ordinary send retries a busy handler.
-    let err = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, MessagingError::HandlerBusy { .. }), "{err:?}");
+    // Without its own policy: the configured one.
+    let outcome = sender
+        .send_raw(
+            "t.Ping",
+            PAYLOAD.to_vec(),
+            raw(None),
+            snodra_messaging::versions::RequestVersions::default(),
+        )
+        .await;
+    assert!(matches!(outcome, RawOutcome::Transient(_)), "{outcome:?}");
     assert_eq!(hub.requests().await.len(), 3);
 
-    // The relay owns the backoff and the attempt limit: one request per raw send.
-    let first = LocalFirstSender::new(Arc::new(HandlerRegistry::new()), Arc::clone(&sender));
+    // The relay's sends: one request each.
     for outcome in [
         first
             .send_raw(
                 "t.Ping",
                 PAYLOAD.to_vec(),
-                SendOptions::default(),
+                raw(Some(RetryPolicy::NONE)),
                 snodra_messaging::versions::RequestVersions::default(),
             )
             .await,
@@ -641,14 +652,14 @@ async fn the_retry_policy_of_a_raw_send_is_none() {
             .send_raw(
                 "t.Ping",
                 PAYLOAD.to_vec(),
-                SendOptions::default(),
+                raw(Some(RetryPolicy::NONE)),
                 snodra_messaging::versions::RequestVersions::default(),
             )
             .await,
     ] {
         assert!(matches!(outcome, RawOutcome::Transient(_)), "{outcome:?}");
     }
-    assert_eq!(hub.requests().await.len(), 5, "3 + one per raw send");
+    assert_eq!(hub.requests().await.len(), 5, "3 + one per relay send");
 }
 
 fn remote(details: &[u8]) -> MessagingError {

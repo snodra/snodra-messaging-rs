@@ -537,7 +537,11 @@ impl HandlerRegistry {
     }
 
     /// Opt-in authorization for a registered command or query.
-    pub fn requires<M: MessageType>(&mut self, guard: Guard) {
+    ///
+    /// # Panics
+    /// When no command or query handler of `M` is registered yet, or when `guard` reads another
+    /// message type ([`Guard::message`]).
+    pub fn requires<M: MessageType + 'static>(&mut self, guard: Guard) {
         assert!(
             self.commands.contains_key(M::TYPE)
                 || self.queries.contains_key(M::TYPE)
@@ -546,6 +550,13 @@ impl HandlerRegistry {
             "requires::<{}>: register the command or query handler first",
             M::TYPE
         );
+        if let Some((type_id, type_name)) = guard.message_type() {
+            assert!(
+                type_id == std::any::TypeId::of::<M>(),
+                "requires::<{}>: the guard reads the message {type_name}, another type",
+                M::TYPE
+            );
+        }
         self.guards.insert(M::TYPE, guard);
     }
 
@@ -746,11 +757,15 @@ fn sorted<'a>(keys: impl Iterator<Item = &'a &'static str>) -> Vec<String> {
     v
 }
 
-/// The guard's rule, applied once the payload is decoded (an anonymous caller was refused before).
-fn check_decoded(guard: Option<&Guard>, ctx: &MessageContext) -> Result<(), Invocation> {
+/// The guard's rule, applied to the decoded `message` (an anonymous caller was refused before).
+fn check_decoded(
+    guard: Option<&Guard>,
+    ctx: &MessageContext,
+    message: &dyn Any,
+) -> Result<(), Invocation> {
     match guard {
         Some(guard) => guard
-            .check(ctx.identity.as_ref(), ctx)
+            .check_any(ctx.identity.as_ref(), ctx, Some(message))
             .map_err(Invocation::Handler),
         None => Ok(()),
     }
@@ -770,7 +785,7 @@ where
             Box::pin(async move {
                 let message: M = codec::decode(&payload)
                     .map_err(|e| Invocation::Decode(format!("cannot decode payload: {e}")))?;
-                check_decoded(guard.as_ref(), &ctx)?;
+                check_decoded(guard.as_ref(), &ctx, &message)?;
                 let reply = handler(message, ctx).await.map_err(Invocation::Handler)?;
                 codec::encode_reply(&reply)
                     .map_err(|e| Invocation::Encode(format!("cannot encode reply: {e}")))
@@ -795,7 +810,7 @@ where
             Box::pin(async move {
                 let query: Q = codec::decode(&payload)
                     .map_err(|e| Invocation::Decode(format!("cannot decode payload: {e}")))?;
-                check_decoded(guard.as_ref(), &ctx)?;
+                check_decoded(guard.as_ref(), &ctx, &query)?;
                 let items = handler(query, ctx).await.map_err(Invocation::Handler)?;
                 let items: ItemStream = items
                     .map(|item| match item {

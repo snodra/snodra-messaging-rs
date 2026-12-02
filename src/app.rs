@@ -342,19 +342,41 @@ impl SnodraMessaging {
 
     /// True once a hub (with several: at least one, so requests can be sent) confirmed this
     /// instance's registration. To wait for every hub, use
-    /// [`await_all_hubs`](Self::await_all_hubs). False at once when the
+    /// [`await_registered`](Self::await_registered). False at once when the
     /// hub is turned off ([`Config::hub_enabled`](crate::Config::hub_enabled)).
     pub async fn await_hub(&self, timeout: Duration) -> bool {
         self.hubs.await_registered(timeout).await
     }
 
-    /// True once every hub of `hub_address` confirmed this instance's registration (with
-    /// `dns:///`: every address of the latest resolution; a second target of a hub already reached
-    /// does not count). Use it when every hub must be able to route to this instance before
-    /// going on, e.g. before taking traffic in a rollout. False at once when the hub is turned
-    /// off.
-    pub async fn await_all_hubs(&self, timeout: Duration) -> bool {
+    /// `Ok(true)` once **every** hub of `hub_address` confirmed this instance's registration
+    /// (with `dns:///`: every address of the latest resolution; a second target of a hub already
+    /// reached does not count). Use it when every hub must be able to route to this instance
+    /// before going on, e.g. before taking traffic in a rollout. `Ok(false)` when `timeout` passes
+    /// first: while a hub is down that happens although the instance is already reachable through
+    /// the others ([`await_hub`](Self::await_hub), [`hub_ids`](Self::hub_ids) tell that).
+    /// `Ok(false)` at once when the hub is turned off.
+    ///
+    /// # Errors
+    /// [`MessagingError::HubRegistrationRejected`] as soon as a hub it waits for refuses the
+    /// registration (a type another service owns, an identity the hub does not accept) or no
+    /// access token can be had for it, whatever the other hubs do: `hub <target> rejected the
+    /// registration of <service> (<instance>): <CODE> (<hub's message>)`, or `no access token for
+    /// <service> (<instance>), not connecting to <target>: <reason>`.
+    pub async fn await_registered(&self, timeout: Duration) -> Result<bool, MessagingError> {
         self.hubs.await_all_registered(timeout).await
+    }
+
+    /// Requests that arrived on any hub and are being handled now (or wait for a handler permit);
+    /// what `snodra.hub.client.handlers.in.flight` reports. Requests this instance answers
+    /// in-process for itself are not counted.
+    pub fn handlers_in_flight(&self) -> usize {
+        self.hubs.handlers_in_flight()
+    }
+
+    /// True once no request that arrived on any hub is being handled
+    /// ([`handlers_in_flight`](Self::handlers_in_flight) is 0), false if `timeout` passes first.
+    pub async fn await_handlers_idle(&self, timeout: Duration) -> bool {
+        self.hubs.await_handlers_idle(timeout).await
     }
 
     /// First registers no types with every hub and waits for their acks (at most
@@ -785,8 +807,9 @@ impl SnodraMessagingBuilder {
 
     /// Opt-in authorization for a command or query registered before this call. A guard needs a
     /// JWKS (`Config::jwks_url`, `SNODRA_JWKS_URL`): without one [`start`](Self::start) fails,
-    /// naming the guarded types (a forwarded token is an identity only once verified).
-    pub fn requires<M: MessageType>(mut self, guard: Guard) -> Self {
+    /// naming the guarded types (a forwarded token is an identity only once verified). A guard
+    /// that reads the message ([`Guard::message`]) must read `M`, or this panics.
+    pub fn requires<M: MessageType + 'static>(mut self, guard: Guard) -> Self {
         self.registry.requires::<M>(guard);
         self.answering_locally()
     }

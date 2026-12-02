@@ -333,7 +333,11 @@ async fn node_wired(
             }
         }
     });
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     Node {
         pool,
         sender,
@@ -556,7 +560,12 @@ async fn a_subscription_is_never_counted_in_flight() {
         a.emitter.open_subscriptions() == 0
     })
     .await;
-    assert!(a.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        a.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     let seen = hub.statuses().len();
     eventually("a status on the new stream", async || {
         hub.statuses()[seen..].iter().any(|(stream, _)| *stream > 1)
@@ -1697,6 +1706,7 @@ async fn options_become_the_request_fields() {
                 max_results: 5,
                 priority: Some(7),
                 initial_credit: 3,
+                retry: None,
             },
         )
         .await

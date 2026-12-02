@@ -544,6 +544,7 @@ impl Client {
                     .pool
                     .await_all_registered(Duration::from_millis(50))
                     .await
+                    .is_ok_and(|all| all)
             {
                 return;
             }
@@ -603,7 +604,12 @@ async fn a_renewed_pair_rolls_the_connection_over_deregistering_first() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     c.presenting(&second).await;
@@ -676,7 +682,12 @@ async fn with_several_hubs_each_is_deregistered_closed_and_back_before_the_next(
         tls.clone(),
     ))
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     c.presenting(&second).await;
@@ -739,7 +750,12 @@ async fn a_hub_rolled_over_offers_its_share_of_the_permits_again() {
         ..settings(format!("{},{}", a.address(), b.address()), tls.clone())
     })
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     c.presenting(&second).await;
@@ -772,7 +788,12 @@ async fn a_trickle_of_requests_sees_no_failure_while_the_hubs_roll_over() {
         tls.clone(),
     ))
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let sender = Arc::clone(&c.sender);
     let failures = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -822,7 +843,12 @@ async fn the_roll_waits_for_a_running_handler_before_closing_the_stream() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     w.hub.send_to_clients(push_request("in-1")).await;
     eventually("the handler runs", || c.held.lock().unwrap().len() == 1).await;
@@ -855,7 +881,12 @@ async fn the_roll_stops_waiting_for_a_handler_after_ten_seconds() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     w.hub.send_to_clients(push_request("in-1")).await;
     eventually("the handler runs", || c.held.lock().unwrap().len() == 1).await;
@@ -885,7 +916,12 @@ async fn an_invalid_new_pair_keeps_the_connection_and_is_logged_once_per_problem
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let captured = Captured::default();
     let _logs = captured.install();
@@ -935,7 +971,12 @@ async fn a_certificate_near_its_end_is_warned_about_once_when_no_renewal_appears
     let captured = Captured::default();
     let _logs = captured.install();
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     tokio::time::sleep(Duration::from_millis(1000)).await; // five ticks
     let lines = warnings(&captured);
     assert_eq!(lines.len(), 1, "{}", captured.text());
@@ -971,7 +1012,12 @@ async fn no_warning_while_a_renewed_file_is_waiting_to_be_picked_up() {
         ..settings(w.hub.address(), tls.clone())
     })
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     w.renew(&tls, &ClientSpec::service("svc"));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(warnings(&captured).is_empty(), "{}", captured.text());
@@ -984,7 +1030,12 @@ async fn shutdown_stops_watching_the_files() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let pool = Arc::clone(&c.pool);
     c.shutdown().await;
@@ -1031,7 +1082,11 @@ async fn with_one_hub_the_roll_has_a_short_gap_that_a_retry_policy_covers() {
         }
     });
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let failures = Arc::new(Mutex::new(Vec::<String>::new()));
     let last_ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1077,7 +1132,12 @@ async fn a_renewed_pair_is_not_rolled_to_before_its_not_before() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     // A renewal whose validity starts in 3 s (the issuer's clock runs ahead, or a pre-issued pair).
     let second = w.renew(
@@ -1123,7 +1183,12 @@ async fn a_reply_that_arrives_while_the_stream_is_closing_for_the_roll_reaches_i
     });
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
@@ -1166,7 +1231,12 @@ async fn a_send_during_a_single_hub_roll_waits_for_the_new_stream_instead_of_fai
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = single_hub_client(&w, &tls, Duration::from_millis(600)).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     // The old stream is closing (the hub lingers 600 ms): nothing is routable, only because of the roll.
@@ -1204,7 +1274,12 @@ async fn a_send_stops_waiting_for_the_roll_at_its_own_deadline() {
     let w = world(true).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = single_hub_client(&w, &tls, Duration::from_millis(1500)).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     w.renew(&tls, &ClientSpec::service("svc"));
     eventually("the stream is closed for the roll", || {
@@ -1283,7 +1358,11 @@ async fn price_owner(w: &World) -> Arc<HubPool> {
             }
         }
     });
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     pool
 }
 
@@ -1293,7 +1372,12 @@ async fn the_drain_does_not_wait_for_the_subscriptions_this_instance_consumes() 
     let owner = price_owner(&w).await;
     let (tls, first) = w.issue("svc", &ClientSpec::service("svc"));
     let c = client(settings(w.hub.address(), tls.clone())).await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     // An open subscription: it ends only when its owner completes it, which is not going to happen.
     let subscription = c
@@ -1356,7 +1440,12 @@ async fn replicas_that_see_the_same_renewal_do_not_deregister_at_the_same_instan
     let a = client_delayed(bounded.clone(), |_| Duration::ZERO).await;
     let b = client_delayed(bounded, |bound| bound / 2).await;
     for c in [&a, &b] {
-        assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+        assert!(
+            c.pool
+                .await_all_registered(Duration::from_secs(5))
+                .await
+                .unwrap()
+        );
         c.presenting(&first).await;
     }
     let second = w.renew(&tls, &ClientSpec::service("svc"));
@@ -1402,7 +1491,12 @@ async fn the_delay_never_exceeds_its_bound_and_is_capped_by_a_tenth_of_the_remai
         },
     )
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     c.presenting(&second).await;
@@ -1434,7 +1528,12 @@ async fn the_pair_is_checked_again_after_the_delay() {
         },
     )
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let _superseded = w.renew(&tls, &ClientSpec::service("svc"));
     // Within the delay the files change again: the roll goes to what is there after it.
@@ -1483,7 +1582,12 @@ async fn the_files_are_checked_on_their_own_interval_not_the_heartbeat_period() 
         ..settings(w.hub.address(), tls.clone())
     })
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     let second = w.renew(&tls, &ClientSpec::service("svc"));
     c.presenting_within(&second, Duration::from_secs(3)).await;
@@ -1513,7 +1617,12 @@ async fn a_failure_in_the_rotation_tick_is_logged_once_and_the_watch_goes_on() {
         },
     )
     .await;
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     c.presenting(&first).await;
     w.renew(&tls, &ClientSpec::service("svc"));
     tokio::time::sleep(Duration::from_millis(900)).await;

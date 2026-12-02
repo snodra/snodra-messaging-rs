@@ -650,12 +650,23 @@ impl Dispatcher {
         if let Flaw::Lookup(e) = flaw {
             return Err(e.into());
         }
-        let (ctx, _payload) = self.context(req, identity)?;
+        let (ctx, payload) = self.context(req, identity)?;
         if let Flaw::Decode(e) = flaw {
             return Err(e.into());
         }
         if let Some(guard) = self.registry.guard(&ctx.type_name) {
-            guard.check(ctx.identity.as_ref(), &ctx)?;
+            // A rule that reads the query gets it decoded (it decoded when it was registered).
+            let query = match (
+                guard.message_type(),
+                self.registry.subscription_handler(&ctx.type_name),
+            ) {
+                (Some(_), Some(handler)) => Some(
+                    (handler.decode)(&payload).map_err(|e| invocation_error(&ctx.type_name, e))?,
+                ),
+                _ => None,
+            };
+            let query = query.as_deref().map(|q| q as &dyn std::any::Any);
+            guard.check_any(ctx.identity.as_ref(), &ctx, query)?;
         }
         Ok(())
     }

@@ -295,7 +295,11 @@ async fn node_resolving(
             }
         }
     });
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     Node {
         pool,
         sender,
@@ -813,7 +817,12 @@ async fn a_lost_hub_stream_cancels_the_streaming_handlers_it_carried_but_not_the
         "nothing is sent for a cancelled stream"
     );
     // The instance is back on a new stream and serves again.
-    assert!(h.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        h.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     hub.send_to_clients(forwarded("s#2", "t.Export", &payload, 4))
         .await;
     eventually("parts on the new stream", async || {
@@ -846,7 +855,12 @@ async fn a_streaming_handler_cancelled_by_a_lost_stream_is_no_longer_in_flight()
         probe.dropped.load(Ordering::SeqCst) == 1
     })
     .await;
-    assert!(h.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        h.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     eventually("nothing in flight", async || {
         h.pool.handlers_in_flight() == 0
     })
@@ -1153,6 +1167,7 @@ async fn options_become_the_request_fields() {
             max_results: 3,
             priority: Some(7),
             initial_credit: 16,
+            retry: None,
         },
         StreamOptions {
             initial_credit: 0,
@@ -1756,6 +1771,72 @@ async fn the_retry_policy_applies_until_the_first_part_only() {
             &query,
             StreamOptions {
                 initial_credit: 8,
+                ..StreamOptions::default()
+            },
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            handler(&hub.address(), "svc-h", "h1", &probe, 2).await
+        }
+    );
+    let mut stream = opened.unwrap();
+    let sent = streams(&hub).await;
+    assert!(sent.len() >= 2, "{} attempts", sent.len());
+    let mut ids: Vec<&str> = sent.iter().map(|r| r.id.as_str()).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), sent.len(), "each attempt has a fresh id");
+    for i in 0..3 {
+        assert_eq!(stream.next().await.unwrap().unwrap().i, i);
+    }
+    // After the first part a lost hub stream is the end: no new stream is opened.
+    let attempts = sent.len();
+    hub.drop_streams();
+    let (rows, error) = collect(&mut stream).await;
+    assert!(
+        matches!(error, Some(MessagingError::HubConnectionLost(_))),
+        "{error:?} after {} more rows",
+        rows.len()
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        streams(&hub).await.len(),
+        attempts,
+        "not retried after a part"
+    );
+    assert_eq!(c.sender.in_flight(), 0);
+    drop(stream);
+    h.shutdown().await;
+    c.shutdown().await;
+}
+
+/// The stream's own retry policy (`StreamOptions::retry`), as the configured one: until the first
+/// part only.
+#[tokio::test]
+async fn a_stream_retries_only_before_its_first_part() {
+    let hub = FakeHub::start().await;
+    let c = caller_with(
+        &hub.address(),
+        SenderSettings {
+            // No policy configured: the stream's own.
+            default_timeout: Some(Duration::from_secs(5)),
+            ..SenderSettings::default()
+        },
+    )
+    .await;
+    let probe = Arc::new(Probe::default());
+    let query = export(1_000, 0, None);
+    // NO_HANDLER until a handler registers: retried with fresh ids.
+    let (opened, h) = tokio::join!(
+        c.sender.stream(
+            &query,
+            StreamOptions {
+                initial_credit: 8,
+                retry: Some(RetryPolicy {
+                    max_attempts: 20,
+                    initial_backoff: Duration::from_millis(100),
+                    multiplier: 1.0,
+                    max_backoff: Duration::from_millis(100),
+                }),
                 ..StreamOptions::default()
             },
         ),

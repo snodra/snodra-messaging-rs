@@ -494,37 +494,49 @@ impl HubPool {
         }
     }
 
-    /// True once every hub of the pool confirmed the registration: there is at least one connection, and every connection still in use
-    /// (not a closed duplicate, not draining) has a handshaken stream. With `dns:///`, the hubs of
-    /// the latest resolution. False at once when the pool is turned off.
-    pub async fn await_all_registered(&self, timeout: Duration) -> bool {
+    /// `Ok(true)` once every hub of the pool confirmed the registration: there is at least one
+    /// connection, and every connection still in use (not a closed duplicate, not draining) has a
+    /// handshaken stream. With `dns:///`, the hubs of the latest resolution. `Ok(false)` when
+    /// `timeout` passes first, and at once when the pool is turned off.
+    ///
+    /// # Errors
+    /// [`MessagingError::HubRegistrationRejected`] as soon as a connection still waiting is refused
+    /// by its hub (or gets no access token for it), whatever the others do: the refusal ends the
+    /// wait ([`HubConnection::last_rejection`] says why it is refused now).
+    pub async fn await_all_registered(&self, timeout: Duration) -> Result<bool, MessagingError> {
         if self.off.load(Ordering::SeqCst) {
-            return false;
+            return Ok(false);
         }
         let mut changes = self.changes.subscribe();
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if self.all_registered() {
-                return true;
+            if self.all_registered()? {
+                return Ok(true);
             }
             tokio::select! {
                 _ = changes.changed() => {}
-                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-                _ = tokio::time::sleep_until(deadline) => return self.all_registered(),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                _ = tokio::time::sleep_until(deadline) => return Ok(false),
             }
         }
     }
 
-    fn all_registered(&self) -> bool {
+    /// Whether every connection in use is registered; the refusal of the first one still waiting
+    /// that its hub refuses.
+    fn all_registered(&self) -> Result<bool, MessagingError> {
         let active: Vec<_> = self
             .members()
             .into_iter()
             .filter(|m| matches!(m.role(), Role::Active | Role::Rolling))
             .collect();
-        !active.is_empty()
-            && active
-                .iter()
-                .all(|m| m.role() == Role::Active && m.conn.handshake().is_some())
+        let waiting: Vec<_> = active
+            .iter()
+            .filter(|m| m.role() != Role::Active || m.conn.handshake().is_none())
+            .collect();
+        if let Some(refusal) = waiting.iter().find_map(|m| m.conn.refusal()) {
+            return Err(MessagingError::HubRegistrationRejected(refusal));
+        }
+        Ok(!active.is_empty() && waiting.is_empty())
     }
 
     /// The ids of the hubs live now (handshaken streams), in target order; an empty
@@ -678,6 +690,21 @@ impl HubPool {
                 .sum();
         }
         self.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// True once no request that arrived on any hub is being handled
+    /// ([`handlers_in_flight`](Self::handlers_in_flight) is 0), false if `timeout` passes first.
+    pub async fn await_handlers_idle(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.handlers_in_flight() == 0 {
+                return true;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                _ = tokio::time::sleep_until(deadline) => return self.handlers_in_flight() == 0,
+            }
+        }
     }
 
     /// Writes a message built for the chosen hub's stream: round-robin without a `routing_key`,

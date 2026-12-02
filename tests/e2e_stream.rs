@@ -171,7 +171,7 @@ async fn a_thousand_rows_stream_in_order_under_a_window_of_eight_and_a_drop_canc
     let exporter = exporter(config("e2e-exporter", &hubs), Arc::clone(&probe)).await;
     let c = caller(config("e2e-collector", &hubs)).await;
     for app in [&exporter, &c] {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
 
     // 1 000 rows, credit 8: all of them, in order, from one handler.

@@ -109,7 +109,7 @@ async fn cluster(hubs: &str) -> (Vec<SnodraMessaging>, SnodraMessaging) {
     ];
     let c = caller(config("e2e-caller", hubs)).await;
     for app in owners.iter().chain([&c]) {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
     (owners, c)
 }

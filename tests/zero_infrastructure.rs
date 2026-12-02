@@ -347,7 +347,7 @@ async fn awaiting_a_hub_that_is_off_answers_false_at_once() {
         .unwrap();
     let started = std::time::Instant::now();
     assert!(!app.await_hub(Duration::from_secs(30)).await);
-    assert!(!app.await_all_hubs(Duration::from_secs(30)).await);
+    assert!(!app.await_registered(Duration::from_secs(30)).await.unwrap());
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "answered after {:?}",

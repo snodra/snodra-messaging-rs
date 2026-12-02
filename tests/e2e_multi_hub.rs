@@ -141,7 +141,7 @@ async fn both_hubs_list_the_instance_with_both_ids_and_share_unkeyed_requests() 
     let hubs = format!("{},{}", h1.address, h2.address);
     let b = worker(config("e2e-b", &hubs)).await;
     let a = caller(config("e2e-a", &hubs)).await;
-    assert!(b.await_all_hubs(Duration::from_secs(15)).await);
+    assert!(b.await_registered(Duration::from_secs(15)).await.unwrap());
     registered_on(&b, &IDS, Duration::from_secs(15)).await;
     let registered = Instant::now();
     registered_on(&a, &IDS, Duration::from_secs(15)).await;

@@ -144,7 +144,11 @@ async fn a_dns_target_and_a_static_list_both_use_tls() {
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     assert_eq!(
         (a.registers().await.len(), b.registers().await.len()),
         (1, 1)
@@ -161,7 +165,11 @@ async fn a_dns_target_and_a_static_list_both_use_tls() {
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     assert_eq!(a.registers().await.len(), 2);
     pool.shutdown().await;
     a.stop();
@@ -193,7 +201,9 @@ async fn a_dns_target_is_verified_against_its_name_not_the_resolved_ip() {
     let pool = dns_pool(dns.clone(), ca(&dir, &pki)).await;
     pool.start();
     assert!(
-        pool.await_all_registered(Duration::from_secs(5)).await,
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap(),
         "the certificate was not verified against the DNS name"
     );
     pool.shutdown().await;
@@ -220,7 +230,12 @@ async fn a_dns_target_is_verified_against_its_name_not_the_resolved_ip() {
     )
     .await;
     right.start();
-    assert!(right.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        right
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     right.shutdown().await;
     hub.stop();
 }

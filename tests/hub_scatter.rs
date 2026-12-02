@@ -137,7 +137,11 @@ async fn node_with(
             }
         }
     });
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     Node { pool, sender }
 }
 
@@ -261,6 +265,7 @@ async fn options_become_the_request_fields() {
         timeout: Some(Duration::from_millis(2_500)),
         max_results: 2,
         priority: Some(7),
+        retry: None,
     };
     c.sender.scatter_gather(&find(), options).await.unwrap();
     let sent = gathers(&hub).await;

@@ -546,3 +546,41 @@ async fn a_malformed_token_to_an_unhandled_type_is_unauthenticated() {
         }
     }
 }
+
+/// A handler refuses with a plain message (`MessagingError::handler_failed`): the caller reads
+/// `HANDLER_ERROR` with exactly that message (no type prefix) and details `[]`, and the error it
+/// maps to says the message as it is.
+#[tokio::test]
+async fn a_handler_refusal_reads_as_its_plain_message() {
+    let mut r = HandlerRegistry::new();
+    r.command::<Ping, _, _>(|_, _| async move {
+        Err(MessagingError::handler_failed(
+            "the order is already shipped",
+        ))
+    });
+    let dispatcher = Dispatcher::new(Arc::new(r), Arc::new(IdentityResolver::new(None)), 4);
+    let reply = dispatcher
+        .handle(request(
+            RequestKind::Command,
+            "t.Ping",
+            r#"{"text":"x"}"#,
+            &[],
+        ))
+        .await;
+    let Some(reply::Result::Error(e)) = &reply.result else {
+        panic!("expected an error reply, got {reply:?}");
+    };
+    assert_eq!(
+        ErrorCode::try_from(e.code).unwrap(),
+        ErrorCode::HandlerError
+    );
+    assert_eq!(e.message, "the order is already shipped");
+    assert_eq!(e.details, b"[]");
+    let seen = MessagingError::from_hub("t.Ping", e.code, &e.message, &e.details);
+    assert!(
+        matches!(&seen, MessagingError::RemoteHandler { type_name, message, details }
+            if type_name == "t.Ping" && message == "the order is already shipped" && details == b"[]"),
+        "{seen:?}"
+    );
+    assert_eq!(seen.to_string(), "the order is already shipped");
+}

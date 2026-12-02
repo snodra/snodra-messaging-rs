@@ -279,3 +279,158 @@ async fn the_bearer_scheme_is_read_at_the_start_in_any_case() {
         );
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
+struct Cancel {
+    owner: String,
+}
+snodra_messaging::message_type!(Cancel, "t.Cancel");
+impl snodra_messaging::Command for Cancel {
+    type Reply = ();
+}
+
+#[derive(serde::Serialize, serde::Deserialize, MessageSchema)]
+struct Other {}
+snodra_messaging::message_type!(Other, "t.Other");
+impl snodra_messaging::Command for Other {
+    type Reply = ();
+}
+
+/// A guard whose rule reads the decoded message (`Guard::message`): applied once the payload is
+/// decoded, after the anonymous check (an anonymous caller is `UNAUTHENTICATED` whatever the
+/// payload), a refusal is `PERMISSION_DENIED` and the handler does not run. A rule that panics
+/// refuses too. It guards only the type it reads: registered on another type it is refused at
+/// once.
+#[tokio::test]
+async fn a_message_guard_reads_the_decoded_message() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use snodra_messaging::hub::{Dispatcher, HandlerRegistry};
+    use snodra_messaging::proto::{ErrorCode, Request, RequestKind, reply};
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut registry = HandlerRegistry::new();
+    let counter = Arc::clone(&ran);
+    registry.command::<Cancel, _, _>(move |_, _| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    registry.requires::<Cancel>(Guard::message::<Cancel>(|id, _ctx, cancel| {
+        if cancel.owner == "panic" {
+            panic!("a rule that fails");
+        }
+        id.user_id.as_deref() == Some(cancel.owner.as_str())
+    }));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut r = HandlerRegistry::new();
+        r.command::<Other, _, _>(|_, _| async move { Ok(()) });
+        r.requires::<Other>(Guard::message::<Cancel>(|_, _, _| true));
+    }));
+    assert!(refused.is_err(), "a message guard of another type");
+
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/jwks"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(support::JWKS_JSON))
+        .mount(&server)
+        .await;
+    let verifier = snodra_messaging::identity::JwksVerifier::new(
+        format!("{}/jwks", server.uri()),
+        support::ISSUER.to_string(),
+    );
+    let dispatcher = Dispatcher::new(
+        Arc::new(registry),
+        Arc::new(IdentityResolver::new(Some(verifier))),
+        4,
+    );
+    let bearer = format!(
+        "Bearer {}",
+        support::token(
+            "u-1",
+            &["snodra-user"],
+            support::ISSUER,
+            support::now() + 60
+        )
+    );
+    let send = async |payload: &str, authorization: Option<&str>| {
+        let reply = dispatcher
+            .handle(Request {
+                id: "req-1".into(),
+                kind: RequestKind::Command as i32,
+                r#type: "t.Cancel".into(),
+                payload: payload.as_bytes().to_vec(),
+                headers: authorization
+                    .map(|a| ("authorization".to_string(), a.to_string()))
+                    .into_iter()
+                    .collect(),
+                ..Request::default()
+            })
+            .await;
+        match reply.result {
+            Some(reply::Result::Payload(_)) => None,
+            Some(reply::Result::Error(e)) => Some(ErrorCode::try_from(e.code).unwrap()),
+            None => panic!("no result"),
+        }
+    };
+    assert_eq!(send(r#"{"owner":"u-1"}"#, Some(&bearer)).await, None);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        send(r#"{"owner":"u-2"}"#, Some(&bearer)).await,
+        Some(ErrorCode::PermissionDenied)
+    );
+    assert_eq!(
+        send(r#"{"owner":"panic"}"#, Some(&bearer)).await,
+        Some(ErrorCode::PermissionDenied)
+    );
+    assert_eq!(
+        send(r#"{"owner":"u-1"}"#, None).await,
+        Some(ErrorCode::Unauthenticated)
+    );
+    assert_eq!(
+        send("not json", None).await,
+        Some(ErrorCode::Unauthenticated),
+        "anonymous: refused before decoding"
+    );
+    assert_eq!(
+        send("not json", Some(&bearer)).await,
+        Some(ErrorCode::InvalidRequest)
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "the handler ran once");
+
+    // The rule on its own: it needs the message.
+    let id = Identity {
+        user_id: Some("u-1".into()),
+        roles: vec![],
+        verified: true,
+    };
+    let guard = Guard::message::<Cancel>(|id, _, c| id.user_id.as_deref() == Some(&c.owner));
+    let mine = Cancel {
+        owner: "u-1".into(),
+    };
+    assert!(guard.check_message(Some(&id), &ctx(), &mine).is_ok());
+    assert!(matches!(
+        guard.check_message(
+            Some(&id),
+            &ctx(),
+            &Cancel {
+                owner: "u-2".into()
+            }
+        ),
+        Err(MessagingError::AccessDenied(_))
+    ));
+    assert!(matches!(
+        guard.check_message(None, &ctx(), &mine),
+        Err(MessagingError::Unauthenticated(_))
+    ));
+    assert!(
+        matches!(
+            guard.check(Some(&id), &ctx()),
+            Err(MessagingError::AccessDenied(_))
+        ),
+        "without the message a message guard refuses"
+    );
+}

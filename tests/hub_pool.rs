@@ -209,9 +209,15 @@ async fn await_registered_waits_for_any_hub_and_await_all_registered_for_every_h
         !c.pool
             .await_all_registered(Duration::from_millis(300))
             .await
+            .unwrap()
     );
     b.set_down(false);
-    assert!(c.pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        c.pool
+            .await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     assert_eq!(c.pool.hub_ids(), ["hub-a", "hub-b"]);
     c.shutdown().await;
 }
@@ -820,7 +826,10 @@ async fn two_targets_of_one_replacing_hub_settle_without_ping_pong() {
     })
     .await;
     assert!(
-        c.pool.await_all_registered(Duration::from_secs(1)).await,
+        c.pool
+            .await_all_registered(Duration::from_secs(1))
+            .await
+            .unwrap(),
         "a closed duplicate is not a hub to wait for"
     );
     let (evictions, streams) = (hub.evictions(), hub.streams());
@@ -1779,4 +1788,132 @@ async fn a_call_waiting_for_a_hub_fails_at_once_when_the_pool_is_turned_off() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A started application on `address` (one or several hubs), handling `t.Handled` with `handler`.
+async fn app_on(
+    address: String,
+    backoff_max: Duration,
+    handler: impl Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync + 'static,
+) -> snodra_messaging::SnodraMessaging {
+    #[derive(Serialize, Deserialize, MessageSchema)]
+    struct Handled {}
+    message_type!(Handled, "t.Handled");
+    impl Command for Handled {
+        type Reply = ();
+    }
+    let mut config = snodra_messaging::Config::new("svc", &address);
+    config.outbox_enabled = false;
+    config.reconnect_backoff_min = Duration::from_millis(50);
+    config.reconnect_backoff_max = backoff_max;
+    let handler = Arc::new(handler);
+    snodra_messaging::SnodraMessaging::builder(config)
+        .await
+        .unwrap()
+        .command::<Handled, _, _>(move |_, _| {
+            let handler = Arc::clone(&handler);
+            async move {
+                handler().await;
+                Ok(())
+            }
+        })
+        .start()
+        .await
+        .unwrap()
+}
+
+/// `await_registered` waits for every hub: a hub that is down holds it back until the timeout
+/// (`Ok(false)`); once every hub confirmed the registration it is `Ok(true)`.
+#[tokio::test]
+async fn await_registered_waits_for_every_hub() {
+    let (a, b) = (answering("hub-a").await, answering("hub-b").await);
+    b.set_down(true);
+    let app = app_on(addresses(&[&a, &b]), Duration::from_millis(200), || {
+        Box::pin(async {})
+    })
+    .await;
+    assert!(app.await_hub(Duration::from_secs(5)).await, "one hub is up");
+    assert!(
+        !app.await_registered(Duration::from_millis(300))
+            .await
+            .unwrap(),
+        "a hub is down"
+    );
+    b.set_down(false);
+    assert!(app.await_registered(Duration::from_secs(5)).await.unwrap());
+    assert_eq!(app.hub_ids(), ["hub-a", "hub-b"]);
+    app.shutdown().await;
+}
+
+/// A hub that refuses the registration while another accepts it ends the wait at once with the
+/// refusal (which hub, the code, its message), long before the timeout.
+#[tokio::test]
+async fn a_refusal_ends_the_wait() {
+    let (a, b) = (answering("hub-a").await, answering("hub-b").await);
+    b.reject_next_with_already_exists();
+    // The refused hub is asked again only after the backoff ceiling: the refusal stands.
+    let app = app_on(addresses(&[&a, &b]), Duration::from_secs(20), || {
+        Box::pin(async {})
+    })
+    .await;
+    let started = std::time::Instant::now();
+    let e = app
+        .await_registered(Duration::from_secs(15))
+        .await
+        .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the refusal ended the wait: {:?}",
+        started.elapsed()
+    );
+    let target = b.address().trim_start_matches("static://").to_string();
+    assert!(
+        matches!(&e, MessagingError::HubRegistrationRejected(m)
+        if m == &format!(
+            "hub {target} rejected the registration of svc ({}): ALREADY_EXISTS (type t.Cmd is owned by other-service)",
+            app.instance_id()
+        )),
+        "{e:?}"
+    );
+    assert!(app.await_hub(Duration::from_secs(5)).await);
+    assert_eq!(app.hub_ids(), ["hub-a"], "the other hub accepts");
+    app.shutdown().await;
+}
+
+/// The requests of every hub being handled now, and a wait until there is none.
+#[tokio::test]
+async fn handlers_in_flight_and_the_idle_wait() {
+    let a = answering("hub-a").await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let gate = Arc::clone(&release);
+    let app = app_on(addresses(&[&a]), Duration::from_millis(200), move || {
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            gate.acquire().await.unwrap().forget();
+        })
+    })
+    .await;
+    assert!(app.await_registered(Duration::from_secs(5)).await.unwrap());
+    assert_eq!(app.handlers_in_flight(), 0);
+    assert!(app.await_handlers_idle(Duration::from_millis(10)).await);
+    a.send_to_clients(push_request("in-1")).await;
+    a.send_to_clients(push_request("in-2")).await;
+    eventually("two handlers run", async || app.handlers_in_flight() == 2).await;
+    assert!(
+        !app.await_handlers_idle(Duration::from_millis(200)).await,
+        "still running"
+    );
+    release.add_permits(1);
+    eventually("one handler left", async || app.handlers_in_flight() == 1).await;
+    let idle = {
+        let release = Arc::clone(&release);
+        async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            release.add_permits(1);
+        }
+    };
+    let (became_idle, ()) = tokio::join!(app.await_handlers_idle(Duration::from_secs(5)), idle);
+    assert!(became_idle);
+    assert_eq!(app.handlers_in_flight(), 0);
+    app.shutdown().await;
 }

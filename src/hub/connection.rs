@@ -607,6 +607,9 @@ pub struct HubConnection {
     /// acknowledged). The hub acks them in order, so the n-th written is acked once n acks came.
     later_registers: watch::Sender<(StreamId, u64, u64)>,
     last_rejection: Mutex<Option<String>>,
+    /// What a wait for the registration fails with while [`last_rejection`](Self::last_rejection)
+    /// is set: which hub refused this instance and why ([`refusal`](Self::refusal)).
+    refusal: Mutex<Option<String>>,
     /// The newest refusal by the hub, kept after a later acceptance.
     latest_rejection: Mutex<Option<Sequenced>>,
     /// The id of the hub the last handshaken stream registered with, kept once that stream ended.
@@ -757,6 +760,7 @@ impl HubConnection {
             handshake,
             later_registers,
             last_rejection: Mutex::new(None),
+            refusal: Mutex::new(None),
             latest_rejection: Mutex::new(None),
             last_hub_id: Mutex::new(None),
             token: Mutex::new(None),
@@ -879,6 +883,21 @@ impl HubConnection {
     /// registration is accepted again.
     pub fn last_rejection(&self) -> Option<String> {
         self.last_rejection.lock().unwrap().clone()
+    }
+
+    /// While the hub refuses this instance now ([`last_rejection`](Self::last_rejection)), the
+    /// error a wait for the registration fails with: `hub <target> rejected the registration of
+    /// <service> (<instance>): <CODE> (<hub's message>)`, or for an access token it could not get
+    /// `no access token for <service> (<instance>), not connecting to <target>: <reason>`.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        self.refusal.lock().unwrap().clone()
+    }
+
+    /// Keeps a refusal: `message` for [`last_rejection`](Self::last_rejection), `error` for
+    /// [`refusal`](Self::refusal).
+    fn refused(&self, message: &str, error: String) {
+        *self.last_rejection.lock().unwrap() = Some(message.to_string());
+        *self.refusal.lock().unwrap() = Some(error);
     }
 
     /// The hub's newest refusal of a `Register`, kept after a later acceptance (replaced by a
@@ -1248,11 +1267,11 @@ impl HubConnection {
                 failures = 0;
                 continue;
             }
-            let (status, no_token) = match outcome {
-                Ok(()) => (Status::unavailable("hub closed the stream"), false),
+            let (status, token_error) = match outcome {
+                Ok(()) => (Status::unavailable("hub closed the stream"), None),
                 Err(StreamError::Hub(s)) => {
                     self.retire_refused_token(&s);
-                    (s, false)
+                    (s, None)
                 }
                 // Distinguishable from a hub refusal: the hub was never asked.
                 Err(StreamError::Token(message)) => (
@@ -1260,7 +1279,7 @@ impl HubConnection {
                         "no access token for {} ({}): {message}",
                         self.service_name, self.instance_id
                     )),
-                    true,
+                    Some(message),
                 ),
             };
             // A hub that acknowledged the Register is healthy: come back quickly. One that
@@ -1274,11 +1293,19 @@ impl HubConnection {
             }
             failures += 1;
             let max = self.settings.backoff_max;
-            let wait = if no_token {
+            let wait = if let Some(reason) = token_error {
                 // No stream was opened: the token endpoint refused or could not be reached. Surfaced
                 // like a rejection, retried with the normal backoff (a recovered endpoint is used at
                 // once).
-                *self.last_rejection.lock().unwrap() = Some(status.message().to_string());
+                self.refused(
+                    status.message(),
+                    format!(
+                        "no access token for {} ({}), not connecting to {}: {reason}",
+                        self.service_name,
+                        self.instance_id,
+                        super::targets::target_id(&self.settings.address)
+                    ),
+                );
                 let wait = jittered(backoff, max, random_unit());
                 if logged_token_error.as_deref() == Some(status.message()) {
                     tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = ?wait, "could not get an access token for the hub");
@@ -1302,7 +1329,20 @@ impl HubConnection {
                 tracing::info!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = ?wait, "the hub ended the certificate session; reconnecting with the certificate in the files");
                 wait
             } else if is_rejection(status.code()) {
-                *self.last_rejection.lock().unwrap() = Some(status.message().to_string());
+                let description = Some(status.message())
+                    .filter(|m| !m.is_empty())
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default();
+                self.refused(
+                    status.message(),
+                    format!(
+                        "hub {} rejected the registration of {} ({}): {}{description}",
+                        super::targets::target_id(&self.settings.address),
+                        self.service_name,
+                        self.instance_id,
+                        code_name(status.code()),
+                    ),
+                );
                 self.record_rejection(&status);
                 let wait = jittered(max, max, random_unit());
                 let key = (status.code(), status.message().to_string());
@@ -1923,6 +1963,7 @@ impl HubConnection {
         });
         // A registered stream is the end of any earlier rejection.
         *self.last_rejection.lock().unwrap() = None;
+        *self.refusal.lock().unwrap() = None;
         *self.last_hub_id.lock().unwrap() = Some(hub_id(ack, &self.settings.address));
         let first = self.handshake.send_replace(Some(ack.clone())).is_none();
         if first {

@@ -91,7 +91,8 @@ pub fn classify_failure(error: &MessagingError) -> RawOutcome {
 /// Sends a command it knows only by wire type name and JSON bytes: the relay has no Rust type for
 /// a stored command, and a saga never reads a command's reply. A send carries no caller (no
 /// token, no identity), so a handler registered with a [`Guard`](crate::Guard) refuses it
-/// (`DENIED`), and no retry of its own (the relay owns the backoff).
+/// (`DENIED`). The relay sends with `options.retry` set to `RetryPolicy::NONE`: it owns the
+/// backoff.
 pub trait RawCommandSender: Send + Sync {
     /// `options.headers` reach the handler's `MessageContext.headers`; `options.routing_key` is
     /// the hub's routing key. The correlation id is the current handler context's, else a fresh

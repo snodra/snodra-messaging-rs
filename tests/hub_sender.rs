@@ -1015,3 +1015,211 @@ async fn a_sub_millisecond_budget_is_sent_as_one_millisecond_never_as_unset() {
     }
     hub.stop();
 }
+
+// ---- per-call retry on multi-part queries and raw sends ----
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct Watch {}
+message_type!(Watch, "t.Watch");
+impl snodra_messaging::SubscriptionQuery for Watch {
+    type Initial = Total;
+    type Update = Total;
+}
+
+fn three_attempts() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 3,
+        ..fast_retry()
+    }
+}
+
+/// The requests of `mode` the hub got.
+async fn requests_of(hub: &FakeHub, mode: proto::RequestMode) -> usize {
+    hub.requests()
+        .await
+        .iter()
+        .filter(|r| r.mode == mode as i32)
+        .count()
+}
+
+/// A scatter-gather (and its streamed form) and a subscription take their own retry policy from
+/// their options, in force as written, as a unary call does: without one the configured policy
+/// applies; `RetryPolicy::NONE` switches a configured one off. Nobody owns the type here, so
+/// every attempt is a NO_HANDLER (retryable for a query).
+#[tokio::test]
+async fn a_scatter_call_retries_with_its_own_policy() {
+    use futures::StreamExt;
+    use snodra_messaging::hub::{ScatterOptions, SubscriptionOptions};
+    let hub = FakeHub::start().await;
+    let (sender, conn) = sender(&hub, Some(Duration::from_secs(5))).await; // no policy configured
+    let own = || ScatterOptions {
+        retry: Some(three_attempts()),
+        ..Default::default()
+    };
+    let e = sender
+        .scatter_gather(&Count { name: "a".into() }, own())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, MessagingError::NoHandler { .. }), "{e:?}");
+    assert_eq!(
+        requests_of(&hub, proto::RequestMode::ScatterGather).await,
+        3
+    );
+    let items: Vec<_> = sender
+        .scatter_gather_stream(&Count { name: "a".into() }, own())
+        .collect()
+        .await;
+    assert!(
+        matches!(items.as_slice(), [Err(MessagingError::NoHandler { .. })]),
+        "{items:?}"
+    );
+    assert_eq!(
+        requests_of(&hub, proto::RequestMode::ScatterGather).await,
+        6
+    );
+    // Without its own policy: the configured one (none here), so one attempt.
+    sender
+        .scatter_gather(&Count { name: "a".into() }, ScatterOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        requests_of(&hub, proto::RequestMode::ScatterGather).await,
+        7
+    );
+
+    let e = sender
+        .subscribe(
+            &Watch {},
+            SubscriptionOptions {
+                retry: Some(three_attempts()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(e, MessagingError::NoHandler { .. }), "{e:?}");
+    assert_eq!(requests_of(&hub, proto::RequestMode::Subscription).await, 3);
+
+    // A configured policy is switched off per call.
+    let (configured, conn2) = sender_with(
+        &hub,
+        SenderSettings {
+            retry: Some(three_attempts()),
+            default_timeout: Some(Duration::from_secs(5)),
+            ..SenderSettings::default()
+        },
+    )
+    .await;
+    configured
+        .scatter_gather(&Count { name: "a".into() }, ScatterOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        requests_of(&hub, proto::RequestMode::ScatterGather).await,
+        10
+    );
+    configured
+        .scatter_gather(
+            &Count { name: "a".into() },
+            ScatterOptions {
+                retry: Some(RetryPolicy::NONE),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        requests_of(&hub, proto::RequestMode::ScatterGather).await,
+        11
+    );
+    configured
+        .subscribe(
+            &Watch {},
+            SubscriptionOptions {
+                retry: Some(RetryPolicy::NONE),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(requests_of(&hub, proto::RequestMode::Subscription).await, 4);
+    conn.shutdown().await;
+    conn2.shutdown().await;
+    hub.stop();
+}
+
+/// `send_raw` applies `options.retry`, else the configured policy, as the typed sends do (the
+/// saga relay passes `RetryPolicy::NONE`: it owns the backoff).
+#[tokio::test]
+async fn send_raw_honours_the_options_retry() {
+    use snodra_messaging::saga::RawOutcome;
+    use snodra_messaging::versions::RequestVersions;
+    let hub = FakeHub::start().await;
+    let (sender, conn) = sender(&hub, None).await; // no policy configured
+    failing_then_ok(&hub, 1, ErrorCode::ResourceExhausted, "{}").await;
+    let outcome = sender
+        .send_raw(
+            "t.Ping",
+            br#"{"text":"x"}"#.to_vec(),
+            SendOptions {
+                retry: Some(fast_retry()),
+                ..Default::default()
+            },
+            RequestVersions::default(),
+        )
+        .await;
+    assert!(matches!(outcome, RawOutcome::Success), "{outcome:?}");
+    assert_eq!(hub.requests().await.len(), 2, "retried once");
+
+    failing_then_ok(&hub, 1, ErrorCode::ResourceExhausted, "{}").await;
+    let outcome = sender
+        .send_raw(
+            "t.Ping",
+            br#"{"text":"x"}"#.to_vec(),
+            SendOptions::default(),
+            RequestVersions::default(),
+        )
+        .await;
+    assert!(matches!(outcome, RawOutcome::Transient(_)), "{outcome:?}");
+    assert_eq!(hub.requests().await.len(), 3, "no policy, no retry");
+
+    let (configured, conn2) = sender_with(
+        &hub,
+        SenderSettings {
+            retry: Some(fast_retry()),
+            ..SenderSettings::default()
+        },
+    )
+    .await;
+    failing_then_ok(&hub, 1, ErrorCode::ResourceExhausted, "{}").await;
+    let outcome = configured
+        .send_raw(
+            "t.Ping",
+            br#"{"text":"x"}"#.to_vec(),
+            SendOptions::default(),
+            RequestVersions::default(),
+        )
+        .await;
+    assert!(matches!(outcome, RawOutcome::Success), "{outcome:?}");
+    assert_eq!(hub.requests().await.len(), 5, "the configured policy");
+
+    failing_then_ok(&hub, 1, ErrorCode::ResourceExhausted, "{}").await;
+    let outcome = configured
+        .send_raw(
+            "t.Ping",
+            br#"{"text":"x"}"#.to_vec(),
+            SendOptions {
+                retry: Some(RetryPolicy::NONE),
+                ..Default::default()
+            },
+            RequestVersions::default(),
+        )
+        .await;
+    assert!(matches!(outcome, RawOutcome::Transient(_)), "{outcome:?}");
+    assert_eq!(hub.requests().await.len(), 6, "switched off per call");
+    conn.shutdown().await;
+    conn2.shutdown().await;
+    hub.stop();
+}

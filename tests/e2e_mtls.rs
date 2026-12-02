@@ -493,8 +493,18 @@ async fn rotation(rotated: Rotated) {
     let sender = Sender::with_pool(Arc::clone(&orders), SenderSettings::default());
     serve("orders", orx, Arc::clone(&sender));
     orders.start();
-    assert!(billing.await_all_registered(Duration::from_secs(20)).await);
-    assert!(orders.await_all_registered(Duration::from_secs(20)).await);
+    assert!(
+        billing
+            .await_all_registered(Duration::from_secs(20))
+            .await
+            .unwrap()
+    );
+    assert!(
+        orders
+            .await_all_registered(Duration::from_secs(20))
+            .await
+            .unwrap()
+    );
     let rotating = match rotated {
         Rotated::Sender => &orders,
         Rotated::Owner => &billing,
@@ -544,6 +554,7 @@ async fn rotation(rotated: Rotated) {
             && rotating
                 .await_all_registered(Duration::from_millis(50))
                 .await
+                .is_ok_and(|all| all)
         {
             assert_eq!(status.rotations, 1);
             break;

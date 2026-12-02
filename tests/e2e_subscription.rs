@@ -169,7 +169,7 @@ async fn the_initial_result_then_the_updates_of_both_owner_instances_then_comple
     let o2 = owner(config("e2e-prices", &hubs), 102).await;
     let c = caller(config("e2e-caller", &hubs)).await;
     for app in [&o1, &o2, &c] {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
 
     let sub = c
@@ -287,7 +287,7 @@ async fn a_cancel_mid_way_reaches_every_owner_instance_and_max_results_ends_it_f
     let o2 = owner(config("e2e-prices", &hubs), 2).await;
     let c = caller(config("e2e-caller", &hubs)).await;
     for app in [&o1, &o2, &c] {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
     let acme = || Prices {
         symbol: "acme".into(),
@@ -370,7 +370,7 @@ async fn an_owner_at_its_subscription_limit_fails_a_new_subscription_and_a_shutd
     let o2 = owner(limited, 2).await;
     let c = caller(config("e2e-caller", &hubs)).await;
     for app in [&o1, &o2, &c] {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
     let acme = Prices {
         symbol: "acme".into(),
@@ -434,7 +434,7 @@ async fn a_shared_subscription_type_reaches_every_instance_of_every_owner_servic
     let b = shared_owner(config("e2e-prices-b", &hubs), 2).await;
     let c = caller(config("e2e-caller", &hubs)).await;
     for app in [&a, &b, &c] {
-        assert!(app.await_all_hubs(Duration::from_secs(15)).await);
+        assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
     let sub = c
         .sender()

@@ -31,7 +31,15 @@ them are indistinguishable in front of the server and on the event store.
   (`Config::hub_always_route_through_hub`, or the builder's `always_route_through_hub(true)`) sends it through the hub
   like any other request. Before `start()`, an idempotent command type of this service is not answered in-process: it
   goes through the hub like another service's command (its call records are bound by `start()`), so with no hub yet it
-  fails as never sent with `HubUnavailable` at its deadline and its handler does not run.
+  fails as never sent with `HubUnavailable` at its deadline and its handler does not run. Every call takes its own
+  retry policy (`SendOptions`, `ScatterOptions`, `StreamOptions`, `SubscriptionOptions`: `retry`, else
+  `SNODRA_SERVER_RETRY_*`); a stream or subscription is retried only before its first part.
+- **Connection status**: `await_registered(timeout)` waits until every hub confirmed the registration and fails with
+  `HubRegistrationRejected` as soon as one refuses it; `handlers_in_flight()` and `await_handlers_idle(timeout)` tell
+  whether requests from the hubs are being handled.
+- **Guards and refusals**: `requires::<T>(Guard)` checks the caller (`Guard::role`, `Guard::custom`) or the decoded
+  message too (`Guard::message`) before the handler runs; a handler refuses with a plain message through
+  `MessagingError::handler_failed`.
 - **Events** published through the outbox of a message store, never by a second write.
 - **Event processors** that are idempotent by construction: processed-event markers in the same store, each processor
   in its own subscription `<prefix>.<processor>` (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, default the service name).
@@ -49,9 +57,9 @@ them are indistinguishable in front of the server and on the event store.
 
 ```toml
 [dependencies]
-snodra-messaging       = "0.14"
-snodra-messaging-kafka = "0.14"   # or snodra-messaging-rabbitmq
-snodra-messaging-mongo = "0.14"   # or snodra-messaging-sqlx
+snodra-messaging       = "0.15"
+snodra-messaging-kafka = "0.15"   # or snodra-messaging-rabbitmq
+snodra-messaging-mongo = "0.15"   # or snodra-messaging-sqlx
 ```
 
 All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency and no extra registry.
@@ -92,6 +100,27 @@ let app = SnodraMessaging::builder(Config::from_env()?)
     })
     .start()
     .await?;
+```
+
+A guard may read the message, and a handler may refuse with a plain message (the caller reads `HANDLER_ERROR` with
+exactly that text):
+
+```rust
+// A guard needs a JWKS to verify the caller's token: SNODRA_JWKS_URL and SNODRA_ISSUER.
+let app = SnodraMessaging::builder(Config::from_env()?)
+    .await?
+    .command::<CancelOrder, _, _>(|command, _ctx| async move {
+        if command.shipped {
+            return Err(MessagingError::handler_failed("the order is already shipped"));
+        }
+        Ok(())
+    })
+    .requires::<CancelOrder>(Guard::message::<CancelOrder>(|id, _ctx, command| {
+        id.user_id.as_deref() == Some(command.owner.as_str())
+    }))
+    .start()
+    .await?;
+app.await_registered(Duration::from_secs(30)).await?; // Ok(false) at the timeout; Err on a refusal
 ```
 
 Settings come from the environment (`SNODRA_*`, and `SNODRA_SERVER_*` for the hub client) with

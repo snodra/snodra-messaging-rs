@@ -150,7 +150,11 @@ async fn every_hub_of_a_pool_gets_the_token() {
     )
     .unwrap();
     pool.start();
-    assert!(pool.await_all_registered(Duration::from_secs(5)).await);
+    assert!(
+        pool.await_all_registered(Duration::from_secs(5))
+            .await
+            .unwrap()
+    );
     for hub in [&a, &b] {
         let registers = hub.registers().await;
         assert_eq!(registers.len(), 1);
@@ -802,7 +806,13 @@ async fn a_pool_reports_a_rejected_hub_as_not_registered() {
     .unwrap();
     pool.start();
     assert!(!pool.await_registered(Duration::from_millis(700)).await);
-    assert!(!pool.await_all_registered(Duration::from_millis(100)).await);
+    // A refused registration ends the wait for every hub with the refusal.
+    let refused = pool.await_all_registered(Duration::from_secs(5)).await;
+    assert!(
+        matches!(&refused, Err(MessagingError::HubRegistrationRejected(m))
+            if m.contains("rejected the registration of svc") && m.contains("UNAUTHENTICATED")),
+        "{refused:?}"
+    );
     let conns = pool.connections();
     assert_eq!(conns.len(), 1);
     assert!(

@@ -226,6 +226,10 @@ pub struct ScatterOptions {
     /// `Request.priority` of every target's request. Without one, `Config.hub_priorities` for the
     /// type, else 0.
     pub priority: Option<i32>,
+    /// Retry policy for the whole gather, as [`SendOptions::retry`]: in force as written
+    /// (`Some(RetryPolicy::NONE)` switches a configured policy off); without one,
+    /// `Config.hub_retry`.
+    pub retry: Option<RetryPolicy>,
 }
 
 /// Options of one streaming query ([`Sender::stream`]).
@@ -246,6 +250,9 @@ pub struct StreamOptions {
     /// the stream refills half of it every time half was consumed. 0 reads as
     /// [`DEFAULT_CREDIT`] (64), the default.
     pub initial_credit: u32,
+    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.hub_retry`); a stream is
+    /// retried only until its first part.
+    pub retry: Option<RetryPolicy>,
 }
 
 impl Default for StreamOptions {
@@ -255,6 +262,7 @@ impl Default for StreamOptions {
             max_results: 0,
             priority: None,
             initial_credit: DEFAULT_CREDIT,
+            retry: None,
         }
     }
 }
@@ -277,6 +285,9 @@ pub struct SubscriptionOptions {
     /// refill (`initial_credit`); the subscription refills half of it every time half was
     /// consumed. 0 reads as [`DEFAULT_CREDIT`] (64), the default.
     pub initial_credit: u32,
+    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.hub_retry`); a subscription
+    /// is retried only until its initial result.
+    pub retry: Option<RetryPolicy>,
 }
 
 impl Default for SubscriptionOptions {
@@ -286,6 +297,7 @@ impl Default for SubscriptionOptions {
             max_results: 0,
             priority: None,
             initial_credit: DEFAULT_CREDIT,
+            retry: None,
         }
     }
 }
@@ -1278,8 +1290,9 @@ impl Sender {
     /// The send carries **no caller**: no bearer token, whoever's handler it runs in (a saga's
     /// triggering event is not a caller); the correlation id and trace parent of the
     /// current handler context do travel. `options.headers` are sent; `options.authorization` is
-    /// ignored. **No retry**, whatever `Config.hub_retry` says and `options.retry` asks: the relay
-    /// owns the backoff and the attempt limit, a retry here would multiply them.
+    /// ignored. `options.retry` applies as for a typed send (without one, `Config.hub_retry`); the
+    /// saga relay passes `RetryPolicy::NONE`, since it owns the backoff and the attempt limit and a
+    /// retry here would multiply them.
     ///
     /// `versions` are the two schema version headers the saga recorded with the command: they go
     /// on the request unchanged and are never given through `options.headers` (reserved).
@@ -1297,7 +1310,6 @@ impl Sender {
         headers.extend(options.headers.clone());
         versions.set(&mut headers);
         let options = SendOptions {
-            retry: Some(RetryPolicy::NONE),
             authorization: None,
             ..options
         };
@@ -1424,8 +1436,9 @@ impl Sender {
     /// call with `HubConnectionLost` (the parts received are dropped), the local guard (the hub's
     /// bound plus [`LOCAL_GUARD_MARGIN`]) with `Timeout`.
     ///
-    /// `Config.hub_retry` applies to the whole gather, for the same errors as a unary query: a
-    /// retry sends a new gather with a fresh id and starts collecting from scratch.
+    /// [`ScatterOptions::retry`] (else `Config.hub_retry`) applies to the whole gather, for the
+    /// same errors as a unary query: a retry sends a new gather with a fresh id and starts
+    /// collecting from scratch.
     pub async fn scatter_gather<Q: Query>(
         &self,
         query: &Q,
@@ -1434,11 +1447,12 @@ impl Sender {
         let versions = RequestVersions::of::<Q, Q::Reply>()?;
         let call = Arc::new(self.scatter_call(Q::TYPE, codec::encode(query)?, &options, versions));
         let chosen = chosen_timeout(options.timeout, self.default_timeout);
+        let policy = options.retry.clone().or_else(|| self.retry.clone());
         let call = &call;
         self.retrying(
             RequestKind::Query,
             Q::TYPE,
-            self.retry.clone(),
+            policy,
             chosen,
             "",
             |timeout| async move {
@@ -1454,8 +1468,8 @@ impl Sender {
     }
 
     /// [`scatter_gather`](Self::scatter_gather) as a stream: each part as it arrives, completing
-    /// on the hub's `ReplyEnd`. An error is the last item. `Config.hub_retry` applies until the
-    /// first part arrives (a retry then starts a new gather); once a part was yielded, a failure
+    /// on the hub's `ReplyEnd`. An error is the last item. [`ScatterOptions::retry`] (else
+    /// `Config.hub_retry`) applies until the first part arrives (a retry then starts a new gather); once a part was yielded, a failure
     /// ends the stream with that error. Dropping the stream abandons the gather (later parts are
     /// ignored).
     pub fn scatter_gather_stream<'a, Q: Query>(
@@ -1468,19 +1482,16 @@ impl Sender {
                 .map(|payload| Arc::new(self.scatter_call(Q::TYPE, payload, &options, versions)))
         });
         let chosen = chosen_timeout(options.timeout, self.default_timeout);
-        futures::stream::unfold(StreamState::Start(call), move |state| async move {
-            match state {
-                StreamState::Start(Err(e)) => Some((Err(e), StreamState::Done)),
-                StreamState::Start(Ok(call)) => {
-                    // Retried (whole new gathers) until the first part, the end or a final error.
-                    let opened = self
-                        .retrying(
-                            RequestKind::Query,
-                            Q::TYPE,
-                            self.retry.clone(),
-                            chosen,
-                            "",
-                            |timeout| {
+        let policy = options.retry.clone().or_else(|| self.retry.clone());
+        futures::stream::unfold(StreamState::Start(call), move |state| {
+            let policy = policy.clone();
+            async move {
+                match state {
+                    StreamState::Start(Err(e)) => Some((Err(e), StreamState::Done)),
+                    StreamState::Start(Ok(call)) => {
+                        // Retried (whole new gathers) until the first part, the end or a final error.
+                        let opened = self
+                            .retrying(RequestKind::Query, Q::TYPE, policy, chosen, "", |timeout| {
                                 let call = Arc::clone(&call);
                                 async move {
                                     let mut gathering = self.open_gather(&call, timeout).await?;
@@ -1490,23 +1501,25 @@ impl Sender {
                                         None => Ok(None),
                                     }
                                 }
-                            },
-                        )
-                        .await;
-                    match opened {
-                        Ok(Some((gathering, part))) => {
+                            })
+                            .await;
+                        match opened {
+                            Ok(Some((gathering, part))) => {
+                                Some((Ok(decode_part(part)), StreamState::Open(gathering)))
+                            }
+                            Ok(None) => None,
+                            Err(e) => Some((Err(e), StreamState::Done)),
+                        }
+                    }
+                    StreamState::Open(mut gathering) => match gathering.next().await {
+                        Some(Ok(part)) => {
                             Some((Ok(decode_part(part)), StreamState::Open(gathering)))
                         }
-                        Ok(None) => None,
-                        Err(e) => Some((Err(e), StreamState::Done)),
-                    }
+                        Some(Err(e)) => Some((Err(e), StreamState::Done)),
+                        None => None,
+                    },
+                    StreamState::Done => None,
                 }
-                StreamState::Open(mut gathering) => match gathering.next().await {
-                    Some(Ok(part)) => Some((Ok(decode_part(part)), StreamState::Open(gathering))),
-                    Some(Err(e)) => Some((Err(e), StreamState::Done)),
-                    None => None,
-                },
-                StreamState::Done => None,
             }
         })
     }
@@ -1518,9 +1531,9 @@ impl Sender {
     /// Opening waits for the first part (or the end, or a failure), so the errors before any part
     /// are the call's: `NoHandler` without an owner, `InvalidMessage` for a command type, `Timeout`
     /// when the first part is not in time, the handler's error when it fails at once,
-    /// `HubUnavailable` / `HubConnectionLost` as for a unary query. `Config.hub_retry` applies
-    /// until then, for the same errors as a unary query (a retry is a new stream with a fresh
-    /// id); after the first part nothing is retried.
+    /// `HubUnavailable` / `HubConnectionLost` as for a unary query. [`StreamOptions::retry`]
+    /// (else `Config.hub_retry`) applies until then, for the same errors as a unary query (a retry
+    /// is a new stream with a fresh id); after the first part nothing is retried.
     ///
     /// The returned stream yields the items in the handler's order and ends on the hub's
     /// `ReplyEnd`; a `ReplyEnd{error}` (the idle timeout, the handler's error or its leaving, the
@@ -1589,7 +1602,7 @@ impl Sender {
             .retrying(
                 RequestKind::Query,
                 Q::TYPE,
-                sender.retry.clone(),
+                options.retry.clone().or_else(|| sender.retry.clone()),
                 chosen,
                 "",
                 |_| {
@@ -1638,8 +1651,8 @@ impl Sender {
     /// mode, `Timeout` when the initial result is not in time, the handler's error when it fails
     /// (`RemoteHandler`), `HandlerBusy` when the hub or an owner instance refused it for
     /// capacity, `HubUnavailable` / `HubConnectionLost` as for a unary query.
-    /// `Config.hub_retry` applies until then, for the same errors as a unary query (a retry is a
-    /// new subscription with a fresh id, sending what is left of the call's budget as
+    /// [`SubscriptionOptions::retry`] (else `Config.hub_retry`) applies until then, for the same
+    /// errors as a unary query (a retry is a new subscription with a fresh id, sending what is left of the call's budget as
     /// `timeout_ms`); once the initial result is in nothing is retried.
     ///
     /// The updates are hot: they are fed by the hub from the open on, up to the credit window
@@ -1689,7 +1702,7 @@ impl Sender {
             .retrying(
                 RequestKind::Query,
                 Q::TYPE,
-                self.retry.clone(),
+                options.retry.clone().or_else(|| self.retry.clone()),
                 chosen,
                 "",
                 |timeout| {
