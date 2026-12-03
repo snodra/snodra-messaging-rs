@@ -64,7 +64,12 @@ them are indistinguishable in front of the server and on the event store.
   catalogue is on, as a hub started with it on has it: a request is routed only to an instance serving its exact
   `(type, payload version, response version)`, a version nobody serves is `NoHandler` naming the live ones, and a
   malformed version header is `INVALID_REQUEST` before any instance sees the request;
-  `without_catalogue()` routes by type name at 1/1 instead.
+  `without_catalogue()` routes by type name at 1/1 instead. `Register` is judged as the hub judges it: a type listed
+  twice with another kind or sharing, a subscription type that is not one of the register's queries, and
+  `initial_permits` 0 are `INVALID_ARGUMENT`; a type whose live owner disagrees on its kind, sharing, exclusive service
+  or subscription flag is `ALREADY_EXISTS` (so two services cannot own one command type), and a first message that is
+  not a `Register` closes the stream. Each hub names itself in its ack (`hub_id`), so two `InProcessHub`s in one test
+  are two hubs and the multi-hub path is exercised.
 
 ## Install
 

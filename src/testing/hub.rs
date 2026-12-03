@@ -36,14 +36,19 @@
 //! Not implemented, because a test hub does not need them: consistent hashing on `routing_key`
 //! (an unkeyed round-robin per type picks the handler), permit-based queueing and flow control
 //! (requests are forwarded at once; `Permits` is ignored), the heartbeat eviction threshold
-//! and owner grace period, the streaming idle timeout and maximum duration, the hub's byte caps,
-//! access control (authentication and authorization) and `Topology`. The schema catalogue judges
+//! and owner grace period (a type is forgotten as soon as its last instance leaves), the streaming
+//! idle timeout and maximum duration, the hub's byte caps, access control (authentication and
+//! authorization) and `Topology`. The schema catalogue judges
 //! the shape of a `Register` but not the JSON Schemas themselves nor a live contract's schema
-//! conflicts (a changed schema needs a new version).
+//! conflicts (a changed schema needs a new version). A `Register` is judged for the hub's always-on
+//! gates too: a type listed twice with another kind or sharing, a subscription type that is not a
+//! query type, and `initial_permits` 0 are `INVALID_ARGUMENT`; a type whose live owner disagrees on
+//! its kind, sharing, exclusive service or subscription flag is `ALREADY_EXISTS`.
 //!
-//! Every wait of the fixture is bounded: a unary request and a gather end with `TIMEOUT` after
-//! `Request.timeout_ms` (else 5 s), a subscription's initial request likewise, and a control
-//! request after 10 s (120 s for a reset execute). A stream has no idle timeout.
+//! Every wait of the fixture is bounded: a unary request and a subscription's initial request end
+//! with `TIMEOUT` after `Request.timeout_ms` (else 5 s, never past the announced 60 s maximum); a
+//! gather ends at that deadline with `ReplyEnd{timed_out}` and no `Error`; and a control request
+//! after 10 s (120 s for a reset execute). A stream has no idle timeout.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -80,9 +85,8 @@ const DEFAULT_TIMEOUT_MS: u32 = 5_000;
 const PAYLOAD_VERSION_HEADER: &str = "snodra-schema-version";
 /// The reserved header naming the response version a sender expects.
 const RESPONSE_VERSION_HEADER: &str = "snodra-response-schema-version";
-/// `RegisterAck.hub_id` and the values the fixture announces.
-const HUB_ID: &str = "in-process-hub";
-const HEARTBEAT_INTERVAL_MS: u32 = 1_000;
+/// The heartbeat cadence and the timeout values the fixture announces (the hub's defaults).
+const HEARTBEAT_INTERVAL_MS: u32 = 3_000;
 const HEARTBEAT_TIMEOUT_MS: u32 = 10_000;
 const MAX_TIMEOUT_MS: u32 = 60_000;
 
@@ -152,6 +156,7 @@ impl Close {
 #[derive(Clone, Debug)]
 struct Contract {
     type_name: String,
+    kind: i32,
     payload: u32,
     response: u32,
     subscription: bool,
@@ -166,6 +171,8 @@ struct Route {
     commands: Vec<String>,
     /// Every query type of its `Register`, exclusive and shared.
     queries: Vec<String>,
+    /// Its `shared_query_types`.
+    shared: Vec<String>,
     /// Its `subscription_query_types`.
     subscriptions: Vec<String>,
     /// The contracts it declared (empty with the catalogue off).
@@ -178,6 +185,10 @@ struct Target {
     stream: usize,
     service: String,
     instance: String,
+    /// The kind of the contract it serves: a command or a query.
+    kind: ContractKind,
+    /// Whether its contract is a subscription type.
+    subscription: bool,
 }
 
 /// A registered instance and the stream that holds it.
@@ -269,6 +280,10 @@ impl OpenSubscription {
 
 /// Everything the hub's streams share.
 struct State {
+    /// `RegisterAck.hub_id`: unique per hub, as a real hub names itself, so a library connected to
+    /// two `InProcessHub`s keeps both streams (it closes and parks a target that answers an id it
+    /// already has).
+    hub_id: String,
     /// The schema catalogue: a `Register`'s contracts are judged and kept, and requests are
     /// routed by their version headers.
     catalogue: AtomicBool,
@@ -300,29 +315,76 @@ struct State {
     tokens: StdMutex<HashMap<usize, CancellationToken>>,
 }
 
-/// One list of a `Register`: what the contract of each of its types must say.
-fn declare<'a>(
-    types: &'a [String],
+/// One type a `Register` declares, with its kind, sharing and subscription flag.
+struct Declared {
+    type_name: String,
     kind: ContractKind,
     shared: bool,
-    subscriptions: &[String],
-    expected: &mut HashMap<&'a str, (ContractKind, bool, bool)>,
-) -> Result<(), String> {
-    for t in types {
-        let subscription = subscriptions.iter().any(|subscription| subscription == t);
-        if expected
-            .insert(t.as_str(), (kind, shared, subscription))
-            .is_some()
-        {
-            return Err(format!("invalid argument: type {t} is declared twice"));
+    subscription: bool,
+}
+
+/// A live type and the first service that declared it.
+struct Owner {
+    service: String,
+    kind: ContractKind,
+    shared: bool,
+    subscription: bool,
+}
+
+/// The types of a `Register`, judged whatever the catalogue: a type listed twice with another kind
+/// or another sharing is `INVALID_ARGUMENT`, and a subscription type must be one of the query
+/// types of the same `Register`.
+fn declarations(r: &proto::Register) -> Result<Vec<Declared>, String> {
+    let mut wanted: Vec<Declared> = vec![];
+    let mut seen: HashMap<&str, (ContractKind, bool)> = HashMap::new();
+    let lists = [
+        (&r.command_types, ContractKind::Command, false),
+        (&r.query_types, ContractKind::Query, false),
+        (&r.shared_query_types, ContractKind::Query, true),
+    ];
+    for (types, kind, shared) in lists {
+        for t in types {
+            match seen.insert(t.as_str(), (kind, shared)) {
+                None => {}
+                Some((previous_kind, previous_shared)) => {
+                    if previous_shared != shared {
+                        return Err(format!(
+                            "type {t} listed as a shared query type and as a command or \
+                             exclusive query"
+                        ));
+                    }
+                    if previous_kind != kind {
+                        return Err(format!("type {t} listed as both command and query"));
+                    }
+                    // The very same declaration twice is still one type.
+                    continue;
+                }
+            }
+            wanted.push(Declared {
+                type_name: t.clone(),
+                kind,
+                shared,
+                subscription: false,
+            });
         }
     }
-    Ok(())
+    for t in &r.subscription_query_types {
+        match wanted.iter_mut().find(|declared| &declared.type_name == t) {
+            Some(declared) if declared.kind == ContractKind::Query => declared.subscription = true,
+            _ => {
+                return Err(format!(
+                    "type {t} listed as a subscription type but not as a query type"
+                ));
+            }
+        }
+    }
+    Ok(wanted)
 }
 
 impl State {
     fn new() -> State {
         State {
+            hub_id: format!("in-process-hub-{}", uuid::Uuid::new_v4()),
             catalogue: AtomicBool::new(true),
             next_stream: AtomicUsize::new(0),
             next_control: AtomicU64::new(0),
@@ -355,14 +417,10 @@ impl State {
         index
     }
 
-    /// The instances serving `type_name` at `versions`, sorted by service then instance; with the
-    /// catalogue off, by type name alone at the implicit `(1, 1)`.
-    fn targets(
-        &self,
-        type_name: &str,
-        versions: (u32, u32),
-        subscription_only: bool,
-    ) -> Vec<Target> {
+    /// The instances serving `type_name` at `versions`, sorted by service then instance, with the
+    /// kind and subscription flag their contract declares; with the catalogue off, by the type
+    /// lists at the implicit `(1, 1)`.
+    fn live_targets(&self, type_name: &str, versions: (u32, u32)) -> Vec<Target> {
         let catalogue = self.catalogue_on();
         let mut targets: Vec<Target> = self
             .routes
@@ -370,36 +428,52 @@ impl State {
             .unwrap()
             .iter()
             .filter_map(|(stream, route)| {
-                let subscription = if catalogue {
+                let (kind, subscription) = if catalogue {
                     let contract = route.contracts.iter().find(|c| {
                         c.type_name == type_name
                             && c.payload == versions.0
                             && c.response == versions.1
                     })?;
-                    contract.subscription || route.subscriptions.iter().any(|t| t == type_name)
+                    (
+                        ContractKind::try_from(contract.kind).ok()?,
+                        contract.subscription || route.subscriptions.iter().any(|t| t == type_name),
+                    )
                 } else {
-                    if !route
-                        .commands
-                        .iter()
-                        .chain(&route.queries)
-                        .any(|t| t == type_name)
-                    {
+                    let kind = if route.commands.iter().any(|t| t == type_name) {
+                        ContractKind::Command
+                    } else if route.queries.iter().any(|t| t == type_name) {
+                        ContractKind::Query
+                    } else {
                         return None;
-                    }
-                    route.subscriptions.iter().any(|t| t == type_name)
+                    };
+                    (kind, route.subscriptions.iter().any(|t| t == type_name))
                 };
-                if subscription_only && !subscription {
-                    return None;
-                }
                 Some(Target {
                     stream: *stream,
                     service: route.service.clone(),
                     instance: route.instance.clone(),
+                    kind,
+                    subscription,
                 })
             })
             .collect();
         targets.sort_by(|a, b| (&a.service, &a.instance).cmp(&(&b.service, &b.instance)));
         targets
+    }
+
+    /// The instances serving `type_name` at `versions` with the contract's kind, a subscription
+    /// contract only when `subscription_only` (the subscription mode).
+    fn targets(
+        &self,
+        type_name: &str,
+        versions: (u32, u32),
+        kind: ContractKind,
+        subscription_only: bool,
+    ) -> Vec<Target> {
+        self.live_targets(type_name, versions)
+            .into_iter()
+            .filter(|target| target.kind == kind && (!subscription_only || target.subscription))
+            .collect()
     }
 
     /// The `(payload, response)` versions live for `type_name`, sorted and deduplicated.
@@ -448,12 +522,16 @@ impl State {
         Ok((payload, response))
     }
 
-    /// The duplicate-id check of every mode: an id in flight in any of them.
+    /// The duplicate-id check of every mode: an id in flight in any of them, a gather/stream/
+    /// subscription's own id or one of its derived targets' ids (`<id>#<n>`).
     fn in_flight(&self, id: &str) -> bool {
         self.pending.lock().unwrap().contains_key(id)
             || self.gathers.lock().unwrap().contains_key(id)
             || self.streams.lock().unwrap().contains_key(id)
             || self.subscriptions.lock().unwrap().contains_key(id)
+            || self.gather_targets.lock().unwrap().contains_key(id)
+            || self.stream_targets.lock().unwrap().contains_key(id)
+            || self.subscription_targets.lock().unwrap().contains_key(id)
     }
 
     /// The `NO_HANDLER` text: the versions when the type is live at others, as the hub says it.
@@ -492,62 +570,42 @@ impl State {
 
     // ----- registration ----------------------------------------------------------------
 
-    /// Judged the shape of a `Register` (catalogue on): every type of the lists has exactly one
-    /// contract, and its kind and flags agree with the list it came from.
-    fn judge(&self, r: &proto::Register) -> Result<Vec<Contract>, String> {
-        let mut expected: HashMap<&str, (ContractKind, bool, bool)> = HashMap::new();
-        let subscriptions = &r.subscription_query_types;
-        declare(
-            &r.command_types,
-            ContractKind::Command,
-            false,
-            subscriptions,
-            &mut expected,
-        )?;
-        declare(
-            &r.query_types,
-            ContractKind::Query,
-            false,
-            subscriptions,
-            &mut expected,
-        )?;
-        declare(
-            &r.shared_query_types,
-            ContractKind::Query,
-            true,
-            subscriptions,
-            &mut expected,
-        )?;
-        let mut declared: HashMap<&str, usize> = HashMap::new();
+    /// Judges the contracts of a `Register` (catalogue on) against the types it declares: every
+    /// declared type has exactly one contract, and its kind and flags agree with its lists.
+    fn judge(&self, r: &proto::Register, declared: &[Declared]) -> Result<Vec<Contract>, String> {
+        let expected: HashMap<&str, &Declared> = declared
+            .iter()
+            .map(|declared| (declared.type_name.as_str(), declared))
+            .collect();
+        let mut seen: HashMap<&str, ()> = HashMap::new();
         for contract in &r.contracts {
             let name = contract.r#type.as_str();
-            let Some(&(kind, shared, subscription)) = expected.get(name) else {
+            let Some(declared) = expected.get(name) else {
                 return Err(format!(
-                    "invalid argument: a contract for {name}, which the Register does not declare"
+                    "a contract for {name}, which the Register does not declare as a command or \
+                     query"
                 ));
             };
-            if contract.kind != kind as i32 || contract.shared != shared {
+            if contract.kind != declared.kind as i32 || contract.shared != declared.shared {
                 return Err(format!(
-                    "invalid argument: the contract of {name} disagrees with the list it is in"
+                    "the contract of {name} disagrees with the list it is in"
                 ));
             }
-            if contract.subscription != subscription {
+            if contract.subscription != declared.subscription {
                 return Err(format!(
-                    "invalid argument: the contract of {name} disagrees with \
-                     Register.subscription_query_types"
+                    "the contract of {name} disagrees with Register.subscription_query_types"
                 ));
             }
-            let count = declared.entry(name).or_insert(0);
-            *count += 1;
-            if *count > 1 {
-                return Err(format!("invalid argument: two contracts for {name}"));
+            if seen.insert(name, ()).is_some() {
+                return Err(format!("two contracts for {name}"));
             }
         }
-        for name in expected.keys() {
-            if !declared.contains_key(name) {
+        for declared in declared {
+            if !seen.contains_key(declared.type_name.as_str()) {
                 return Err(format!(
-                    "invalid argument: {name} has no contract; a hub with the schema catalogue on \
-                     needs one for every handled type (set the catalogue off to register none)"
+                    "type {} is declared without a contract; this hub's catalogue requires one \
+                     contract per handled type (set the catalogue off to register none)",
+                    declared.type_name
                 ));
             }
         }
@@ -555,11 +613,105 @@ impl State {
             .iter()
             .map(|c| Contract {
                 type_name: c.r#type.clone(),
+                kind: c.kind,
                 payload: c.payload_version.max(1),
                 response: c.response_version.max(1),
                 subscription: c.subscription,
             })
             .collect())
+    }
+
+    /// The live declaration of every type another stream registered: its kind, sharing and
+    /// subscription flag, with the first owning service (by service name) for the messages.
+    fn owners(&self, exclude: usize) -> HashMap<String, Owner> {
+        let mut routes: Vec<(usize, Route)> = self
+            .routes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(stream, _)| **stream != exclude)
+            .map(|(stream, route)| (*stream, route.clone()))
+            .collect();
+        routes.sort_by(|a, b| (&a.1.service, &a.1.instance).cmp(&(&b.1.service, &b.1.instance)));
+        let mut owners: HashMap<String, Owner> = HashMap::new();
+        for (_, route) in routes {
+            let subscription = |t: &str| route.subscriptions.iter().any(|s| s == t);
+            for t in &route.commands {
+                owners.entry(t.clone()).or_insert_with(|| Owner {
+                    service: route.service.clone(),
+                    kind: ContractKind::Command,
+                    shared: false,
+                    subscription: false,
+                });
+            }
+            for t in &route.queries {
+                owners.entry(t.clone()).or_insert_with(|| Owner {
+                    service: route.service.clone(),
+                    kind: ContractKind::Query,
+                    shared: route.shared.iter().any(|s| s == t),
+                    subscription: subscription(t),
+                });
+            }
+        }
+        owners
+    }
+
+    /// Refuses a `Register` that disagrees with the live owners of a type (`ALREADY_EXISTS`), as
+    /// the hub does: the kind, the sharing, the exclusive owner service and the subscription flag.
+    fn check_owners(
+        &self,
+        stream: usize,
+        r: &proto::Register,
+        declared: &[Declared],
+    ) -> Result<(), Status> {
+        let owners = self.owners(stream);
+        for d in declared {
+            let Some(owner) = owners.get(&d.type_name) else {
+                continue;
+            };
+            if owner.kind != d.kind {
+                return Err(Status::already_exists(format!(
+                    "type {} is owned as {} by service {}",
+                    d.type_name,
+                    match owner.kind {
+                        ContractKind::Command => "COMMAND",
+                        _ => "QUERY",
+                    },
+                    owner.service
+                )));
+            }
+            if owner.shared != d.shared {
+                return Err(Status::already_exists(format!(
+                    "type {} is registered as {} query type by service {}",
+                    d.type_name,
+                    if owner.shared {
+                        "a shared"
+                    } else {
+                        "an exclusive"
+                    },
+                    owner.service
+                )));
+            }
+            if !owner.shared && owner.service != r.service_name {
+                return Err(Status::already_exists(format!(
+                    "type {} is owned by service {}",
+                    d.type_name, owner.service
+                )));
+            }
+            if owner.subscription != d.subscription {
+                return Err(Status::already_exists(format!(
+                    "type {} is registered by service {} as {}",
+                    d.type_name,
+                    owner.service,
+                    if owner.subscription {
+                        "a subscription type"
+                    } else {
+                        "a query type, not a subscription type"
+                    }
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Registers `r` on `stream`; the session of a replaced stream is cancelled.
@@ -570,16 +722,16 @@ impl State {
         if r.instance_id.is_empty() {
             return Err(Status::invalid_argument("instance_id must not be empty"));
         }
-        if self.catalogue_on()
-            && r.initial_permits == 0
-            && !self.routes.lock().unwrap().contains_key(&stream)
-        {
+        let first = !self.routes.lock().unwrap().contains_key(&stream);
+        if first && r.initial_permits == 0 {
             return Err(Status::invalid_argument(
                 "Register.initial_permits must be at least 1",
             ));
         }
+        let declared = declarations(r).map_err(Status::invalid_argument)?;
+        self.check_owners(stream, r, &declared)?;
         let contracts = if self.catalogue_on() {
-            self.judge(r).map_err(Status::invalid_argument)?
+            self.judge(r, &declared).map_err(Status::invalid_argument)?
         } else {
             Vec::new()
         };
@@ -593,10 +745,15 @@ impl State {
                 .chain(&r.shared_query_types)
                 .cloned()
                 .collect(),
+            shared: r.shared_query_types.clone(),
             subscriptions: r.subscription_query_types.clone(),
             contracts,
         };
         self.routes.lock().unwrap().insert(stream, route);
+        if !first {
+            // A later Register of a stream replaces its registration, not its session.
+            return Ok(());
+        }
         let token = self
             .tokens
             .lock()
@@ -687,18 +844,9 @@ impl State {
                 return;
             }
         };
-        if self.in_flight(&req.id) {
-            self.deliver(vec![(
-                stream,
-                reject(
-                    proto::ErrorCode::InvalidRequest,
-                    "invalid request: duplicate id".to_string(),
-                ),
-            )])
-            .await;
-            return;
-        }
         let mode_name = mode_label(req.mode);
+        // The gates of every mode, in the hub's order: the request kind, a live target, the
+        // registered kind, the subscription type, then the duplicate id.
         if kind == RequestKind::Command && mode != RequestMode::Unary {
             self.deliver(vec![(
                 stream,
@@ -713,13 +861,27 @@ impl State {
             .await;
             return;
         }
-        let targets = self.targets(&req.r#type, versions, false);
-        if targets.is_empty() {
+        let live = self.live_targets(&req.r#type, versions);
+        if live.is_empty() {
             let message = self.no_handler(&req.r#type, versions);
             self.send(
                 stream,
                 error_message(&req.id, proto::ErrorCode::NoHandler, &message),
             )
+            .await;
+            return;
+        }
+        if mode != RequestMode::Unary && live[0].kind == ContractKind::Command {
+            self.deliver(vec![(
+                stream,
+                reject(
+                    proto::ErrorCode::InvalidRequest,
+                    format!(
+                        "invalid request: {} is a command; {mode_name} is for queries",
+                        req.r#type
+                    ),
+                ),
+            )])
             .await;
             return;
         }
@@ -754,6 +916,27 @@ impl State {
             .await;
             return;
         }
+        if self.in_flight(&req.id) {
+            self.deliver(vec![(
+                stream,
+                reject(
+                    proto::ErrorCode::InvalidRequest,
+                    "invalid request: duplicate id".to_string(),
+                ),
+            )])
+            .await;
+            return;
+        }
+        // The targets of the mode: a unary request goes to the contract's instance whatever its
+        // registered kind (the handler answers a kind it does not serve itself); the multi-part
+        // modes go only to query contracts, and a subscription only to subscription ones.
+        let targets = match mode {
+            RequestMode::Unary => live,
+            RequestMode::Subscription => {
+                self.targets(&req.r#type, versions, ContractKind::Query, true)
+            }
+            _ => self.targets(&req.r#type, versions, ContractKind::Query, false),
+        };
         match mode {
             RequestMode::Unary => self.route_unary(stream, req, targets).await,
             RequestMode::ScatterGather => self.route_scatter(stream, req, targets).await,
@@ -762,9 +945,11 @@ impl State {
         }
     }
 
+    /// The reply wait of a request: `timeout_ms` clamped to the announced maximum, else the
+    /// announced default.
     fn timeout_of(timeout_ms: u32) -> Duration {
         Duration::from_millis(u64::from(if timeout_ms > 0 {
-            timeout_ms
+            timeout_ms.min(MAX_TIMEOUT_MS)
         } else {
             DEFAULT_TIMEOUT_MS
         }))
@@ -877,13 +1062,65 @@ impl State {
                 max_results: 0,
                 ..req.clone()
             };
-            let _ = self
+            let reached = self
                 .send(
                     target.stream,
                     server(server_message::Message::Request(forwarded)),
                 )
                 .await;
+            if !reached {
+                let out = self.fail_gather_target(&req.id, id);
+                self.deliver(out).await;
+            }
         }
+    }
+
+    /// A gather target's stream is gone: its failed part, and the gather's end when it was the
+    /// last outstanding target.
+    fn fail_gather_target(&self, parent: &str, target_id: &str) -> Vec<(usize, ServerMessage)> {
+        let mut out = vec![];
+        let mut close = None;
+        {
+            let mut gathers = self.gathers.lock().unwrap();
+            let Some(gather) = gathers.get_mut(parent) else {
+                return vec![];
+            };
+            let Some(position) = gather
+                .outstanding
+                .iter()
+                .position(|(target, ..)| target == target_id)
+            else {
+                return vec![];
+            };
+            let (target, _, service, instance) = gather.outstanding.remove(position);
+            self.gather_targets.lock().unwrap().remove(&target);
+            let seq = u64::from(gather.parts);
+            gather.parts += 1;
+            gather.failed += 1;
+            out.push((
+                gather.sender,
+                server(server_message::Message::Part(proto::ReplyPart {
+                    request_id: parent.to_string(),
+                    payload: Vec::new(),
+                    error: Some(proto::Error {
+                        request_id: parent.to_string(),
+                        code: proto::ErrorCode::HandlerDisconnected as i32,
+                        message: "handler disconnected".to_string(),
+                        details: Vec::new(),
+                    }),
+                    responder_service: service,
+                    responder_instance: instance,
+                    seq,
+                })),
+            ));
+            if gather.outstanding.is_empty() {
+                close = Some(Close::Complete);
+            }
+        }
+        if let Some(how) = close {
+            out.extend(self.close_gather(parent, how));
+        }
+        out
     }
 
     /// Ends gather `id` (if still open) with `how`: its `ReplyEnd` to the sender and a `Cancel` to
@@ -963,12 +1200,24 @@ impl State {
             max_results: 0,
             ..req.clone()
         };
-        let _ = self
+        let reached = self
             .send(
                 target.stream,
                 server(server_message::Message::Request(forwarded)),
             )
             .await;
+        if !reached {
+            // The target left between the route snapshot and the write: the sender gets an end,
+            // never a stream that waits for a handler that will not answer.
+            let error = proto::Error {
+                request_id: req.id.clone(),
+                code: proto::ErrorCode::HandlerDisconnected as i32,
+                message: "handler disconnected".to_string(),
+                details: Vec::new(),
+            };
+            let out = self.end_stream(&req.id, Some(Some(error)), Some("closed before forward"));
+            self.deliver(out).await;
+        }
     }
 
     /// Ends stream `id` (if still open): `end` is `Some(error)` for a `ReplyEnd` to the sender
@@ -1094,12 +1343,16 @@ impl State {
                 max_results: 0,
                 ..req.clone()
             };
-            let _ = self
+            let reached = self
                 .send(
                     target.stream,
                     server(server_message::Message::Request(forwarded)),
                 )
                 .await;
+            if !reached {
+                let out = self.subscription_target_lost(&req.id, target.stream);
+                self.deliver(out).await;
+            }
         }
         let initial_request = proto::Request {
             id: initial_id,
@@ -1108,12 +1361,57 @@ impl State {
             max_results: 0,
             ..req.clone()
         };
-        let _ = self
+        let reached = self
             .send(
                 initial.stream,
                 server(server_message::Message::Request(initial_request)),
             )
             .await;
+        if !reached {
+            let out = self.subscription_target_lost(&req.id, initial.stream);
+            self.deliver(out).await;
+        }
+    }
+
+    /// A subscription's target stream is gone: its target is removed, the initial one ends the
+    /// subscription and the last update target ends it too (as a handler disconnect does).
+    fn subscription_target_lost(&self, id: &str, stream: usize) -> Vec<(usize, ServerMessage)> {
+        let resolved = {
+            let mut subscriptions = self.subscriptions.lock().unwrap();
+            let Some(subscription) = subscriptions.get_mut(id) else {
+                return vec![];
+            };
+            let mut instance = String::new();
+            for position in (0..subscription.targets.len()).rev() {
+                if subscription.targets[position].1 == stream {
+                    let (target, .., name) = subscription.targets.remove(position);
+                    self.subscription_targets.lock().unwrap().remove(&target);
+                    instance = name;
+                }
+            }
+            let initial_lost = subscription
+                .initial
+                .as_ref()
+                .is_some_and(|initial| initial.0 == stream);
+            if initial_lost {
+                subscription.initial = None;
+            }
+            (instance, initial_lost, subscription.targets.is_empty())
+        };
+        let (instance, initial_lost, last) = resolved;
+        let error = proto::Error {
+            request_id: id.to_string(),
+            code: proto::ErrorCode::HandlerDisconnected as i32,
+            message: format!("handler instance {instance} disconnected"),
+            details: Vec::new(),
+        };
+        if initial_lost {
+            self.end_subscription(id, Some(Some(error)), Some("initial result failed"))
+        } else if last {
+            self.end_subscription(id, Some(Some(error)), None)
+        } else {
+            vec![]
+        }
     }
 
     /// Ends subscription `id` (if still open): `end` is `Some(error)` for a `ReplyEnd` to the
@@ -1383,6 +1681,54 @@ impl State {
             .await;
             return;
         }
+        // A handler that does not stream answered a streaming request with one `Reply`: it is
+        // the stream's one part (`seq` 1) and its end (`parts` 1), or its error.
+        let targeted_stream = self
+            .stream_targets
+            .lock()
+            .unwrap()
+            .get(&reply.request_id)
+            .cloned();
+        if let Some(parent) = targeted_stream {
+            let responder = {
+                let mut streams = self.streams.lock().unwrap();
+                match streams.get_mut(&parent) {
+                    Some(open) if open.target == stream => {
+                        open.parts = 1;
+                        Some((open.sender, open.service.clone(), open.instance.clone()))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((sender, service, instance)) = responder {
+                let mut out = vec![];
+                match reply.result {
+                    Some(proto::reply::Result::Error(error)) => {
+                        out.extend(self.end_stream(&parent, Some(Some(error)), None));
+                    }
+                    payload => {
+                        let payload = match payload {
+                            Some(proto::reply::Result::Payload(payload)) => payload,
+                            _ => b"{}".to_vec(),
+                        };
+                        out.push((
+                            sender,
+                            server(server_message::Message::Part(proto::ReplyPart {
+                                request_id: parent.clone(),
+                                payload,
+                                error: None,
+                                responder_service: service,
+                                responder_instance: instance,
+                                seq: 1,
+                            })),
+                        ));
+                        out.extend(self.end_stream(&parent, Some(None), None));
+                    }
+                }
+                self.deliver(out).await;
+                return;
+            }
+        }
         let parent = self
             .gather_targets
             .lock()
@@ -1634,50 +1980,21 @@ impl State {
         for id in sent {
             out.extend(self.close_gather(&id, Close::SenderGone));
         }
-        let mut complete = vec![];
-        {
-            let mut gathers = self.gathers.lock().unwrap();
-            for (id, gather) in gathers.iter_mut() {
-                let lost: Vec<usize> = gather
-                    .outstanding
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, target, ..))| *target == stream)
-                    .map(|(position, _)| position)
-                    .collect();
-                if lost.is_empty() {
-                    continue;
-                }
-                for position in lost.into_iter().rev() {
-                    let (target, _, service, instance) = gather.outstanding.remove(position);
-                    self.gather_targets.lock().unwrap().remove(&target);
-                    let seq = u64::from(gather.parts);
-                    gather.parts += 1;
-                    gather.failed += 1;
-                    out.push((
-                        gather.sender,
-                        server(server_message::Message::Part(proto::ReplyPart {
-                            request_id: id.clone(),
-                            payload: Vec::new(),
-                            error: Some(proto::Error {
-                                request_id: id.clone(),
-                                code: proto::ErrorCode::HandlerDisconnected as i32,
-                                message: "handler disconnected".to_string(),
-                                details: Vec::new(),
-                            }),
-                            responder_service: service,
-                            responder_instance: instance,
-                            seq,
-                        })),
-                    ));
-                }
-                if gather.outstanding.is_empty() {
-                    complete.push(id.clone());
-                }
-            }
-        }
-        for id in complete {
-            out.extend(self.close_gather(&id, Close::Complete));
+        let lost: Vec<(String, String)> = {
+            let gathers = self.gathers.lock().unwrap();
+            gathers
+                .iter()
+                .flat_map(|(id, gather)| {
+                    gather
+                        .outstanding
+                        .iter()
+                        .filter(|(_, target, ..)| *target == stream)
+                        .map(move |(target, ..)| (id.clone(), target.clone()))
+                })
+                .collect()
+        };
+        for (id, target) in lost {
+            out.extend(self.fail_gather_target(&id, &target));
         }
         let sent: Vec<String> = self
             .streams
@@ -1736,44 +2053,7 @@ impl State {
             .map(|(id, _)| id.clone())
             .collect();
         for id in served {
-            let resolved = {
-                let mut subscriptions = self.subscriptions.lock().unwrap();
-                let Some(subscription) = subscriptions.get_mut(&id) else {
-                    continue;
-                };
-                let mut instance = String::new();
-                for position in (0..subscription.targets.len()).rev() {
-                    if subscription.targets[position].1 == stream {
-                        let (target, .., name) = subscription.targets.remove(position);
-                        self.subscription_targets.lock().unwrap().remove(&target);
-                        instance = name;
-                    }
-                }
-                let initial_lost = subscription
-                    .initial
-                    .as_ref()
-                    .is_some_and(|initial| initial.0 == stream);
-                if initial_lost {
-                    subscription.initial = None;
-                }
-                (instance, initial_lost, subscription.targets.is_empty())
-            };
-            let (instance, initial_lost, complete) = resolved;
-            let error = proto::Error {
-                request_id: id.clone(),
-                code: proto::ErrorCode::HandlerDisconnected as i32,
-                message: format!("handler instance {instance} disconnected"),
-                details: Vec::new(),
-            };
-            if initial_lost {
-                out.extend(self.end_subscription(
-                    &id,
-                    Some(Some(error)),
-                    Some("initial result failed"),
-                ));
-            } else if complete {
-                out.extend(self.end_subscription(&id, Some(Some(error)), None));
-            }
+            out.extend(self.subscription_target_lost(&id, stream));
         }
         {
             let mut waiters = self.control_waiters.lock().unwrap();
@@ -1792,11 +2072,20 @@ impl State {
         stream: usize,
         message: client_message::Message,
     ) -> Result<(), Status> {
+        // The first message of a stream must be a Register; a library that sends anything else
+        // first is refused here as the hub refuses it.
+        if !matches!(&message, client_message::Message::Register(_))
+            && !self.routes.lock().unwrap().contains_key(&stream)
+        {
+            return Err(Status::failed_precondition(
+                "the first message of a stream must be a Register",
+            ));
+        }
         match message {
             client_message::Message::Register(register) => {
                 self.register(stream, &register)?;
                 let ack = proto::RegisterAck {
-                    hub_id: HUB_ID.to_string(),
+                    hub_id: self.hub_id.clone(),
                     heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
                     heartbeat_timeout_ms: HEARTBEAT_TIMEOUT_MS,
                     default_timeout_ms: DEFAULT_TIMEOUT_MS,
@@ -1841,11 +2130,14 @@ impl State {
                 Ok(())
             }
             client_message::Message::ControlReply(reply) => {
-                let waiter = self
-                    .control_waiters
-                    .lock()
-                    .unwrap()
-                    .remove(&reply.control_id);
+                // Only the instance the request was sent to answers it.
+                let waiter = {
+                    let mut waiters = self.control_waiters.lock().unwrap();
+                    match waiters.get(&reply.control_id) {
+                        Some((target, _)) if *target == stream => waiters.remove(&reply.control_id),
+                        _ => None,
+                    }
+                };
                 if let Some((_, tx)) = waiter {
                     let _ = tx.send(reply);
                 }
