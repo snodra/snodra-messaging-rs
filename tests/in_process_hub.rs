@@ -1002,6 +1002,23 @@ async fn a_command_of_a_query_type_is_refused_in_a_multi_part_mode() {
     registered(&owner).await;
     registered(&caller).await;
 
+    #[derive(Serialize, Deserialize, MessageSchema)]
+    struct WrongCommand {
+        term: String,
+    }
+    message_type!(WrongCommand, "hub.Search");
+    impl Command for WrongCommand {
+        type Reply = Found;
+    }
+    let error = caller
+        .commands()
+        .send_command(&WrongCommand { term: "x".into() }, Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, MessagingError::InvalidMessage(_)),
+        "{error:?}"
+    );
     let (_client, tx, mut stream) = raw_registered(&hub, register("raw-caller", "raw-1")).await;
     tx.send(proto::ClientMessage {
         message: Some(proto::client_message::Message::Request(proto::Request {

@@ -461,21 +461,6 @@ impl State {
         targets
     }
 
-    /// The instances serving `type_name` at `versions` with the contract's kind, a subscription
-    /// contract only when `subscription_only` (the subscription mode).
-    fn targets(
-        &self,
-        type_name: &str,
-        versions: (u32, u32),
-        kind: ContractKind,
-        subscription_only: bool,
-    ) -> Vec<Target> {
-        self.live_targets(type_name, versions)
-            .into_iter()
-            .filter(|target| target.kind == kind && (!subscription_only || target.subscription))
-            .collect()
-    }
-
     /// The `(payload, response)` versions live for `type_name`, sorted and deduplicated.
     fn live_versions(&self, type_name: &str) -> Vec<(u32, u32)> {
         let mut live: Vec<(u32, u32)> = self
@@ -490,19 +475,6 @@ impl State {
         live.sort_unstable();
         live.dedup();
         live
-    }
-
-    /// Whether any registered instance serves `type_name` as a subscription type.
-    fn is_subscription_type(&self, type_name: &str) -> bool {
-        let catalogue = self.catalogue_on();
-        self.routes.lock().unwrap().values().any(|route| {
-            route.subscriptions.iter().any(|t| t == type_name)
-                || (catalogue
-                    && route
-                        .contracts
-                        .iter()
-                        .any(|c| c.type_name == type_name && c.subscription))
-        })
     }
 
     /// The versions a request addresses, read from its reserved headers (catalogue on): absent
@@ -623,13 +595,9 @@ impl State {
 
     /// The live declaration of every type another stream registered: its kind, sharing and
     /// subscription flag, with the first owning service (by service name) for the messages.
-    fn owners(&self, exclude: usize) -> HashMap<String, Owner> {
-        let mut routes: Vec<(usize, Route)> = self
-            .routes
-            .lock()
-            .unwrap()
+    fn owners(routes: &HashMap<usize, Route>) -> HashMap<String, Owner> {
+        let mut routes: Vec<(usize, Route)> = routes
             .iter()
-            .filter(|(stream, _)| **stream != exclude)
             .map(|(stream, route)| (*stream, route.clone()))
             .collect();
         routes.sort_by(|a, b| (&a.1.service, &a.1.instance).cmp(&(&b.1.service, &b.1.instance)));
@@ -659,12 +627,11 @@ impl State {
     /// Refuses a `Register` that disagrees with the live owners of a type (`ALREADY_EXISTS`), as
     /// the hub does: the kind, the sharing, the exclusive owner service and the subscription flag.
     fn check_owners(
-        &self,
-        stream: usize,
+        routes: &HashMap<usize, Route>,
         r: &proto::Register,
         declared: &[Declared],
     ) -> Result<(), Status> {
-        let owners = self.owners(stream);
+        let owners = Self::owners(routes);
         for d in declared {
             let Some(owner) = owners.get(&d.type_name) else {
                 continue;
@@ -722,14 +689,15 @@ impl State {
         if r.instance_id.is_empty() {
             return Err(Status::invalid_argument("instance_id must not be empty"));
         }
-        let first = !self.routes.lock().unwrap().contains_key(&stream);
+        let mut routes = self.routes.lock().unwrap();
+        let first = !routes.contains_key(&stream);
         if first && r.initial_permits == 0 {
             return Err(Status::invalid_argument(
                 "Register.initial_permits must be at least 1",
             ));
         }
         let declared = declarations(r).map_err(Status::invalid_argument)?;
-        self.check_owners(stream, r, &declared)?;
+        Self::check_owners(&routes, r, &declared)?;
         let contracts = if self.catalogue_on() {
             self.judge(r, &declared).map_err(Status::invalid_argument)?
         } else {
@@ -749,7 +717,7 @@ impl State {
             subscriptions: r.subscription_query_types.clone(),
             contracts,
         };
-        self.routes.lock().unwrap().insert(stream, route);
+        routes.insert(stream, route);
         if !first {
             // A later Register of a stream replaces its registration, not its session.
             return Ok(());
@@ -771,7 +739,7 @@ impl State {
             && old.stream != stream
         {
             // The newer session of the same instance id wins: the older stream is ended.
-            self.routes.lock().unwrap().remove(&old.stream);
+            routes.remove(&old.stream);
             old.token.cancel();
         }
         Ok(())
@@ -885,7 +853,19 @@ impl State {
             .await;
             return;
         }
-        let subscription_type = self.is_subscription_type(&req.r#type);
+        if (kind == RequestKind::Command) != (live[0].kind == ContractKind::Command) {
+            self.send(
+                stream,
+                error_message(
+                    &req.id,
+                    proto::ErrorCode::InvalidRequest,
+                    "invalid request: kind disagrees with registered type",
+                ),
+            )
+            .await;
+            return;
+        }
+        let subscription_type = live[0].subscription;
         if mode != RequestMode::Subscription && subscription_type {
             self.deliver(vec![(
                 stream,
@@ -927,16 +907,7 @@ impl State {
             .await;
             return;
         }
-        // The targets of the mode: a unary request goes to the contract's instance whatever its
-        // registered kind (the handler answers a kind it does not serve itself); the multi-part
-        // modes go only to query contracts, and a subscription only to subscription ones.
-        let targets = match mode {
-            RequestMode::Unary => live,
-            RequestMode::Subscription => {
-                self.targets(&req.r#type, versions, ContractKind::Query, true)
-            }
-            _ => self.targets(&req.r#type, versions, ContractKind::Query, false),
-        };
+        let targets = live;
         match mode {
             RequestMode::Unary => self.route_unary(stream, req, targets).await,
             RequestMode::ScatterGather => self.route_scatter(stream, req, targets).await,
@@ -1694,7 +1665,9 @@ impl State {
                 let mut streams = self.streams.lock().unwrap();
                 match streams.get_mut(&parent) {
                     Some(open) if open.target == stream => {
-                        open.parts = 1;
+                        if !matches!(reply.result, Some(proto::reply::Result::Error(_))) {
+                            open.parts += 1;
+                        }
                         Some((open.sender, open.service.clone(), open.instance.clone()))
                     }
                     _ => None,
