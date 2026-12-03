@@ -35,7 +35,8 @@
 //!
 //! Events, processors, dead letters, sagas and idempotent handlers run as on any store; commands
 //! and unary queries of the service's own types are answered in-process; those of other services
-//! need a hub, which [`InMemoryStores::config`] turns off (a test of those uses a hub as before). The application's clock is [`Clock::tokio`], so paused time moves it. The stores
+//! need a hub, which [`InMemoryStores::config`] turns off (a test of those starts an
+//! [`InProcessHub`] instead). The application's clock is [`Clock::tokio`], so paused time moves it. The stores
 //! warn at startup that they are not durable.
 
 use std::time::Duration;
@@ -50,6 +51,10 @@ use crate::saga::Clock;
 use crate::store::memory::MemoryStore;
 use crate::store::{DeadLetter, MessageStore};
 use crate::types::Event;
+
+mod hub;
+
+pub use hub::{ControlResponse, InProcessHub};
 
 /// The `source` header of the events [`InMemoryStores::publish`] publishes: "another service".
 pub const TEST_PUBLISHER: &str = "snodra-test";

@@ -56,6 +56,15 @@ them are indistinguishable in front of the server and on the event store.
   its handlers takes is a permanent `NO_HANDLER`.
 - **Stores are add-ons**: Kafka or RabbitMQ Streams for events, MongoDB or SQL (PostgreSQL, MySQL) for state.
 - **Conformance kits** for event stores and message stores, and an in-memory everything for tests.
+- **A hub for tests too**: `testing::InProcessHub` (feature `testing`) serves the hub protocol on a free loopback
+  port — `address()` is what `Config::new` takes as the hub (`static://host:port`). The instances of a test connect to
+  it as to any hub, `await_registered`, and exchange commands, queries, scatter-gathers, streaming queries and
+  subscriptions between them; `registered()` lists the instance ids, `control(instance_id, request)` sends one
+  processor control (pause, resume, a reset) to exactly that instance, and `shutdown()` stops it. Its schema
+  catalogue is on, as a hub started with it on has it: a request is routed only to an instance serving its exact
+  `(type, payload version, response version)`, a version nobody serves is `NoHandler` naming the live ones, and a
+  malformed version header is `INVALID_REQUEST` before any instance sees the request;
+  `without_catalogue()` routes by type name at 1/1 instead.
 
 ## Install
 
