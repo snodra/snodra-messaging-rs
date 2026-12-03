@@ -45,6 +45,15 @@
 //! query type, and `initial_permits` 0 are `INVALID_ARGUMENT`; a type whose live owner disagrees on
 //! its kind, sharing, exclusive service or subscription flag is `ALREADY_EXISTS`.
 //!
+//! One limit of the duplicate-id gate: the check and the mode's own map update are not one
+//! critical section, so two simultaneous requests whose client-chosen ids collide (a request id
+//! with a derived `<id>#<n>`, or two bases deriving the same child) can both pass it and then
+//! share a target id. The collision stays inside one hub: a part or an end may reach the wrong
+//! parent or be dropped and the other request fails at its deadline, never a hang or a leak, and a
+//! library's UUID request ids never collide. A subscription's update target id is not a pending
+//! id (only its `<id>#0` initial request is), so a later request with an update target's id routes
+//! normally.
+//!
 //! Every wait of the fixture is bounded: a unary request and a subscription's initial request end
 //! with `TIMEOUT` after `Request.timeout_ms` (else 5 s, never past the announced 60 s maximum); a
 //! gather ends at that deadline with `ReplyEnd{timed_out}` and no `Error`; and a control request
@@ -494,16 +503,21 @@ impl State {
         Ok((payload, response))
     }
 
-    /// The duplicate-id check of every mode: an id in flight in any of them, a gather/stream/
-    /// subscription's own id or one of its derived targets' ids (`<id>#<n>`).
+    /// The duplicate-id check of every mode: an id in flight in any of them. A gather's or a
+    /// stream's target ids (`<id>#<n>`) are pending ids, as the hub keeps them; a subscription's
+    /// *update* target ids are not (the hub matches an update through its subscription), so only
+    /// its `<id>#0` initial request is. The check is a read: see the module doc's note on two
+    /// simultaneous requests that choose colliding ids.
     fn in_flight(&self, id: &str) -> bool {
+        let initial =
+            id.ends_with("#0") && self.subscription_targets.lock().unwrap().contains_key(id);
         self.pending.lock().unwrap().contains_key(id)
             || self.gathers.lock().unwrap().contains_key(id)
             || self.streams.lock().unwrap().contains_key(id)
             || self.subscriptions.lock().unwrap().contains_key(id)
             || self.gather_targets.lock().unwrap().contains_key(id)
             || self.stream_targets.lock().unwrap().contains_key(id)
-            || self.subscription_targets.lock().unwrap().contains_key(id)
+            || initial
     }
 
     /// The `NO_HANDLER` text: the versions when the type is live at others, as the hub says it.
@@ -850,18 +864,6 @@ impl State {
                     ),
                 ),
             )])
-            .await;
-            return;
-        }
-        if (kind == RequestKind::Command) != (live[0].kind == ContractKind::Command) {
-            self.send(
-                stream,
-                error_message(
-                    &req.id,
-                    proto::ErrorCode::InvalidRequest,
-                    "invalid request: kind disagrees with registered type",
-                ),
-            )
             .await;
             return;
         }

@@ -982,9 +982,10 @@ async fn a_multi_part_mode_refuses_a_command_type() {
 }
 
 /// The other direction: a command request of a type registered as a query is `INVALID_REQUEST`
-/// in a multi-part mode, and the query handler never runs.
+/// in a multi-part mode (the request kind gate), while a unary one is forwarded like the hub
+/// forwards it and the query handler answers `NO_HANDLER` for the kind it does not serve.
 #[tokio::test]
-async fn a_command_of_a_query_type_is_refused_in_a_multi_part_mode() {
+async fn a_command_of_a_query_type_refuses_a_multi_part_mode_and_is_no_handler_unary() {
     let hub = InProcessHub::start().expect("the hub starts");
     let calls = Arc::new(AtomicUsize::new(0));
     let searches = Arc::clone(&calls);
@@ -1016,7 +1017,7 @@ async fn a_command_of_a_query_type_is_refused_in_a_multi_part_mode() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, MessagingError::InvalidMessage(_)),
+        matches!(&error, MessagingError::NoHandler { type_name, .. } if type_name == "hub.Search"),
         "{error:?}"
     );
     let (_client, tx, mut stream) = raw_registered(&hub, register("raw-caller", "raw-1")).await;
@@ -1651,5 +1652,116 @@ async fn a_register_is_judged_for_its_contracts_and_lists() {
         status.message(),
         "type hub.Raw listed as a shared query type and as a command or exclusive query"
     );
+    hub.shutdown();
+}
+
+/// A subscription's update-target id is no pending id: a later request with it is routed
+/// normally, while the initial `<id>#0` is pending and a duplicate.
+#[tokio::test]
+async fn a_subscription_update_target_id_is_not_pending() {
+    let hub = InProcessHub::start().expect("the hub starts");
+    let mut owner = register("raw-owner", "raw-o");
+    owner.query_types = vec!["hub.Watch".into(), "hub.Echo".into()];
+    owner.subscription_query_types = vec!["hub.Watch".into()];
+    owner.contracts = vec![
+        contract("hub.Watch", proto::ContractKind::Query, false, true),
+        contract("hub.Echo", proto::ContractKind::Query, false, false),
+    ];
+    let (_owner_client, owner_tx, mut owner_stream) = raw_registered(&hub, owner).await;
+    let (_sender_client, sender_tx, mut sender_stream) =
+        raw_registered(&hub, register("raw-sender", "raw-s")).await;
+
+    sender_tx
+        .send(proto::ClientMessage {
+            message: Some(proto::client_message::Message::Request(proto::Request {
+                id: "w".into(),
+                kind: proto::RequestKind::Query as i32,
+                r#type: "hub.Watch".into(),
+                payload: b"{}".to_vec(),
+                timeout_ms: 30_000,
+                mode: proto::RequestMode::Subscription as i32,
+                initial_credit: 1,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    // The update target and the initial request; the initial is left unanswered, so it stays
+    // pending.
+    let mut ids = vec![];
+    for _ in 0..2 {
+        let message = owner_stream.message().await.unwrap().expect("a request");
+        match message.message {
+            Some(proto::server_message::Message::Request(request)) => ids.push(request.id),
+            other => panic!("expected a subscription request, got {other:?}"),
+        }
+    }
+    ids.sort();
+    assert_eq!(ids, vec!["w#0".to_string(), "w#1".to_string()]);
+
+    // The initial request's id is pending.
+    sender_tx
+        .send(proto::ClientMessage {
+            message: Some(proto::client_message::Message::Request(proto::Request {
+                id: "w#0".into(),
+                kind: proto::RequestKind::Query as i32,
+                r#type: "hub.Echo".into(),
+                payload: b"{}".to_vec(),
+                timeout_ms: 1_000,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    let answer = sender_stream.message().await.unwrap().expect("an answer");
+    match answer.message {
+        Some(proto::server_message::Message::Error(e)) => {
+            assert_eq!(e.request_id, "w#0");
+            assert_eq!(e.code, proto::ErrorCode::InvalidRequest as i32);
+            assert_eq!(e.message, "invalid request: duplicate id");
+        }
+        other => panic!("expected INVALID_REQUEST, got {other:?}"),
+    }
+
+    // The update target's id is not pending: the request goes to the owner.
+    sender_tx
+        .send(proto::ClientMessage {
+            message: Some(proto::client_message::Message::Request(proto::Request {
+                id: "w#1".into(),
+                kind: proto::RequestKind::Query as i32,
+                r#type: "hub.Echo".into(),
+                payload: b"{}".to_vec(),
+                timeout_ms: 1_000,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    let forwarded = tokio::time::timeout(Duration::from_secs(1), owner_stream.message())
+        .await
+        .expect("the update target's id is no pending id: the request must be routed")
+        .unwrap()
+        .expect("the request");
+    match forwarded.message {
+        Some(proto::server_message::Message::Request(request)) => {
+            assert_eq!(request.id, "w#1");
+            assert_eq!(request.r#type, "hub.Echo");
+        }
+        other => panic!("expected the forwarded request, got {other:?}"),
+    }
+    owner_tx
+        .send(proto::ClientMessage {
+            message: Some(proto::client_message::Message::Reply(proto::Reply {
+                request_id: "w#1".into(),
+                result: Some(proto::reply::Result::Payload(b"{}".to_vec())),
+            })),
+        })
+        .await
+        .unwrap();
+    let answer = sender_stream.message().await.unwrap().expect("the reply");
+    assert!(matches!(
+        answer.message,
+        Some(proto::server_message::Message::Reply(_))
+    ));
     hub.shutdown();
 }
