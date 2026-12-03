@@ -2220,7 +2220,7 @@ impl Hub for Service {
 
 /// A hub for a service's own tests: a real gRPC hub on a free loopback port (see the module
 /// documentation). Start it inside a Tokio runtime (a `#[tokio::test]`), before the instances
-/// that connect to it.
+/// that connect to it; outside one it panics, as a Tokio listener conversion does.
 pub struct InProcessHub {
     address: String,
     state: Arc<State>,

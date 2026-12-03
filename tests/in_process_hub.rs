@@ -1574,3 +1574,65 @@ async fn a_unary_reply_ends_a_stream() {
     caller.shutdown().await;
     hub.shutdown();
 }
+
+/// The catalogue judges a `Register`'s contracts and the always-on list gates, as the hub does.
+#[tokio::test]
+async fn a_register_is_judged_for_its_contracts_and_lists() {
+    let hub = InProcessHub::start().expect("the hub starts");
+
+    let mut bare = register("raw", "raw-1");
+    bare.command_types = vec!["hub.Raw".into()];
+    let status = raw_refused(&hub, bare).await;
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "type hub.Raw is declared without a contract; this hub's catalogue requires one \
+         contract per handled type (set the catalogue off to register none)"
+    );
+
+    let mut twice = register("raw", "raw-2");
+    twice.command_types = vec!["hub.Raw".into()];
+    twice.contracts = vec![
+        contract("hub.Raw", proto::ContractKind::Command, false, false),
+        contract("hub.Raw", proto::ContractKind::Command, false, false),
+    ];
+    let status = raw_refused(&hub, twice).await;
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert_eq!(status.message(), "two contracts for hub.Raw");
+
+    let mut wrong = register("raw", "raw-3");
+    wrong.command_types = vec!["hub.Raw".into()];
+    wrong.contracts = vec![contract(
+        "hub.Raw",
+        proto::ContractKind::Query,
+        false,
+        false,
+    )];
+    let status = raw_refused(&hub, wrong).await;
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the contract of hub.Raw disagrees with the list it is in"
+    );
+
+    let mut both = register("raw", "raw-4");
+    both.command_types = vec!["hub.Raw".into()];
+    both.query_types = vec!["hub.Raw".into()];
+    let status = raw_refused(&hub, both).await;
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "type hub.Raw listed as both command and query"
+    );
+
+    let mut sharing = register("raw", "raw-5");
+    sharing.query_types = vec!["hub.Raw".into()];
+    sharing.shared_query_types = vec!["hub.Raw".into()];
+    let status = raw_refused(&hub, sharing).await;
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "type hub.Raw listed as a shared query type and as a command or exclusive query"
+    );
+    hub.shutdown();
+}
