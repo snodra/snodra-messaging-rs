@@ -38,6 +38,7 @@ cleanup() {
   for f in Cargo.toml Cargo.lock $readmes; do rm -f "$f.next" "$f.tmp"; done
 }
 trap cleanup EXIT
+cleanup # a killed run's leftovers are never read as input
 
 # rewrite FILE AWK-PROGRAM [NAME]: FILE.next carries the program's changes (several rewrites of
 # one file build on each other); the program sets done=1 when it replaced the version.
