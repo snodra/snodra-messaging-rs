@@ -24,7 +24,7 @@ cp "$root/scripts/bump-version.sh" "$work/scripts/"
 for d in "$root"/crates/*/; do
   d=${d%/}
   mkdir "$work/crates/${d##*/}"
-  cp "$d/Cargo.toml" "$work/crates/${d##*/}/"
+  cp "$d/Cargo.toml" "$d/README.md" "$work/crates/${d##*/}/"
 done
 cd "$work" || exit 1
 
@@ -63,24 +63,54 @@ for c in $crates; do
   [ "$lock" = 'version = "9.8.7"' ] && echo "ok   Cargo.lock $c" || fail "Cargo.lock $c: $lock"
 done
 
-n=$(grep -cE '^snodra-messaging[a-z-]* *= "9\.8"' README.md)
-[ "$n" -ge 1 ] && echo "ok   README.md install lines" || fail "README.md install lines"
+# Every README's install lines name the new minor, and none names another version.
+for r in README.md crates/*/README.md; do
+  n=$(grep -cE '^snodra-messaging[a-z-]* *= "9\.8"' "$r")
+  other=$(grep -E '^snodra-messaging[a-z-]* *= ' "$r" | grep -vcE '= "9\.8"')
+  [ "$n" -ge 1 ] && [ "$other" -eq 0 ] && echo "ok   $r install lines" || fail "$r install lines ($n new, $other other)"
+done
 
 # Only those lines change: three in Cargo.toml, one per published crate in Cargo.lock, the README's
 # install lines, none in the crate manifests.
 changed() { diff "$root/$1" "$1" | grep -c '^>'; }
 [ "$(changed Cargo.toml)" -eq 3 ] && echo "ok   three lines in Cargo.toml" || fail "$(changed Cargo.toml) lines changed in Cargo.toml"
 [ "$(changed Cargo.lock)" -eq "$ncrates" ] && echo "ok   $ncrates lines in Cargo.lock" || fail "$(changed Cargo.lock) lines changed in Cargo.lock"
-readme=$(grep -cE '^snodra-messaging[a-z-]* *= "[0-9]+\.[0-9]+"' "$root/README.md")
-[ "$(changed README.md)" -eq "$readme" ] && echo "ok   $readme lines in README.md" || fail "$(changed README.md) lines changed in README.md"
+for r in README.md crates/*/README.md; do
+  readme=$(grep -cE '^snodra-messaging[a-z-]* *= "[0-9]+\.[0-9]+"' "$root/$r")
+  [ "$(changed "$r")" -eq "$readme" ] && echo "ok   $readme lines in $r" || fail "$(changed "$r") lines changed in $r"
+done
 for m in crates/*/Cargo.toml; do
   diff -q "$root/$m" "$m" >/dev/null && echo "ok   $m unchanged" || fail "$m changed"
 done
 
-# A patch leaves the README's minor as it is, and still succeeds.
-cp README.md README.before
+# A patch leaves the READMEs' minor as it is, and still succeeds.
+for r in README.md crates/*/README.md; do cp "$r" "$r.before"; done
 if sh scripts/bump-version.sh 9.8.8; then echo "ok   a patch runs"; else fail "a patch runs"; fi
-diff -q README.before README.md >/dev/null && echo "ok   a patch keeps the README" || fail "a patch changed the README"
+for r in README.md crates/*/README.md; do
+  diff -q "$r.before" "$r" >/dev/null && echo "ok   a patch keeps $r" || fail "a patch changed $r"
+  rm -f "$r.before"
+done
+
+# A failed bump writes nothing: not the files rewritten before the failure, and no temporary file.
+snapshot() { cat Cargo.toml Cargo.lock README.md crates/*/README.md | cksum; }
+cp crates/snodra-messaging-mongo/README.md mongo.readme.good
+grep -vE '^snodra-messaging[a-z-]* *= ' mongo.readme.good >crates/snodra-messaging-mongo/README.md
+before=$(snapshot)
+if sh scripts/bump-version.sh 9.9.0 2>/dev/null; then
+  fail "a crate README without an install line fails"
+else
+  echo "ok   a crate README without an install line fails"
+fi
+[ "$(snapshot)" = "$before" ] && echo "ok   a failed bump writes nothing" || fail "a failed bump changed files"
+left=$(find . -name '*.tmp' -o -name '*.next' | head -1)
+[ -z "$left" ] && echo "ok   a failed bump leaves no temporary file" || fail "a failed bump left $left"
+cp mongo.readme.good crates/snodra-messaging-mongo/README.md
+
+# A git dependency (or any other form) in a README's install lines fails the bump.
+cp README.md README.good
+printf 'snodra-messaging-sqlx = { git = "https://github.com/snodra/snodra-messaging-rs" }\n' >>README.md
+if sh scripts/bump-version.sh 9.9.0 2>/dev/null; then fail "an install line without a minor fails"; else echo "ok   an install line without a minor fails"; fi
+cp README.good README.md
 
 # A file without the expected line fails the bump.
 cp Cargo.lock Cargo.lock.good
