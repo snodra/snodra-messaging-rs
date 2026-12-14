@@ -8,6 +8,7 @@ license = "Apache-2.0"
 repository = "https://github.com/snodra/snodra-messaging-rs"
 homepage = "https://snodra.damoreira.com/"
 documentation = "https://docs.rs/snodra-messaging-macros"
+readme = "README.md"
 keywords = ["messaging","derive","json-schema","macros"]
 categories = ["development-tools::procedural-macro-helpers"]
 

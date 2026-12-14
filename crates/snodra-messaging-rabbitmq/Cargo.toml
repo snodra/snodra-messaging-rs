@@ -8,6 +8,7 @@ license = "Apache-2.0"
 repository = "https://github.com/snodra/snodra-messaging-rs"
 homepage = "https://snodra.damoreira.com/"
 documentation = "https://docs.rs/snodra-messaging-rabbitmq"
+readme = "README.md"
 keywords = ["rabbitmq","event-store","messaging","events"]
 categories = ["database"]
 

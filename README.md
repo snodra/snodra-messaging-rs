@@ -44,6 +44,9 @@ them are indistinguishable in front of the server and on the event store.
 - **Guards and refusals**: `requires::<T>(Guard)` checks the caller (`Guard::role`, `Guard::custom`) or the decoded
   message too (`Guard::message`) before the handler runs; a handler refuses with a plain message through
   `MessagingError::handler_failed`.
+- **Message contracts**: every handled command and query type and every consumed event type is declared to the hub
+  with its version and JSON Schema, derived from the Rust type or checked in; every request and published event
+  carries its version, and the hub routes a request only to an instance serving exactly that contract.
 - **Events** published through the outbox of a message store, never by a second write.
 - **Event processors** that are idempotent by construction: processed-event markers in the same store, each processor
   in its own subscription `<prefix>.<processor>` (`SNODRA_EVENTS_SUBSCRIPTION_PREFIX`, default the service name).
@@ -75,34 +78,56 @@ them are indistinguishable in front of the server and on the event store.
 
 ```toml
 [dependencies]
-snodra-messaging       = "0.16"
-snodra-messaging-kafka = "0.16"   # or snodra-messaging-rabbitmq
-snodra-messaging-mongo = "0.16"   # or snodra-messaging-sqlx
+snodra-messaging = "0.16"
+
+# One event store and one message store, when the service publishes or handles events:
+snodra-messaging-kafka = "0.16"      # Kafka event store, and partner topics
+snodra-messaging-rabbitmq = "0.16"   # RabbitMQ Streams event store
+snodra-messaging-mongo = "0.16"      # MongoDB message store
+snodra-messaging-sqlx = "0.16"       # SQL message store (PostgreSQL, MySQL)
 ```
 
-All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency and no extra registry.
+All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency
+and no extra registry. They need Rust 1.99 or later and share one version; each add-on depends on the core of that
+version, never the reverse.
+
+## Add-ons
+
+| Add-on | Crate | Holds |
+|---|---|---|
+| Kafka event store | [`snodra-messaging-kafka`](crates/snodra-messaging-kafka/) | Events, in ordered partitions, with `replay`, `lag`, `native-dead-letter` and `browse`; it also reads a partner's topic (`KafkaExternalSource`) |
+| RabbitMQ Streams event store | [`snodra-messaging-rabbitmq`](crates/snodra-messaging-rabbitmq/) | Events, in a partitioned super stream, with `browse`, `lag` and `native-dead-letter`, and `replay` with the management API |
+| MongoDB message store | [`snodra-messaging-mongo`](crates/snodra-messaging-mongo/) | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
+| SQL message store | [`snodra-messaging-sqlx`](crates/snodra-messaging-sqlx/) | The same ports on PostgreSQL or MySQL, in the shared V1 tables |
+
+A service needs one event store and one message store, passed to the builder with `.event_store(...)` and
+`.store(...)`; the core's in-memory `MemoryEventStore` and `MemoryStore` serve tests. The event stores follow the
+shared wire layouts and declare their capabilities, and both have an event browser; the message stores follow the
+shared SQL V1 and MongoDB layouts, so another Snodra library reads what they write. The settings and guarantees are on
+<https://snodra.damoreira.com/docs/add-ons/>.
 
 ## A message type
 
 ```rust
-#[derive(Serialize, Deserialize, MessageSchema)]
-#[serde(rename_all = "camelCase")]
-struct PlaceOrder { order_id: String, quantity: i32 }
+use serde::{Deserialize, Serialize};
+use snodra_messaging::{Command, MessageSchema, message_type};
 
-message_type!(PlaceOrder, "orders.PlaceOrder", version = 2);
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+pub struct PlaceOrder {
+    pub id: String,
+    pub item: String,
+}
+message_type!(PlaceOrder, "orders.PlaceOrder"); // the wire name; `version = 2` is optional
+impl Command for PlaceOrder {
+    type Reply = String;
+}
 ```
 
-A message type has a version (1 by default) and a JSON Schema, derived from its definition
+A message type has a wire name, a version (1 by default) and a JSON Schema, derived from its definition
 (`#[derive(MessageSchema)]`, re-exported by `snodra-messaging`) or checked in with
-`schema = include_str!("…")`. The generated schema describes what `serde_json` writes; a type it cannot
-describe (recursive, an enum with data, a duration) is refused with an error that names the type and the
-field.
-
-The library needs **Snodra Server 0.8 or later**: the hub's schema catalogue is on by default and refuses a
-`Register` without contracts, which this library declares for every handled command and query type and every
-consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
-the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
-(`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
+`schema = include_str!("…")`; its payload is JSON, as `serde_json` writes it. The generated schema describes what
+`serde_json` writes; a type it cannot describe (recursive, an enum with data, a duration) is refused with an error
+that names the type and the field.
 
 Every request carries its version and the response version it expects (`snodra-schema-version` and
 `snodra-response-schema-version`), and every published event carries `snodra-schema-version`. A consumer
@@ -111,19 +136,43 @@ never a dead letter), so a service consumes one version of an event type at a ti
 
 ## A handler
 
-```rust
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use snodra_messaging::{Command, MessageSchema, message_type};
+# #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+# pub struct PlaceOrder { pub id: String, pub item: String }
+# message_type!(PlaceOrder, "orders.PlaceOrder");
+# impl Command for PlaceOrder { type Reply = String; }
+use snodra_messaging::{Config, MessagingError, SnodraMessaging};
+
+# async fn run() -> Result<(), MessagingError> {
 let app = SnodraMessaging::builder(Config::from_env()?)
-    .command::<PlaceOrder, _>(|command, _ctx| async move {
-        events.publish(OrderPlaced { order_id: command.order_id }).await
-    })
-    .start()
+    .await?
+    .command::<PlaceOrder, _, _>(|order, _ctx| async move { Ok(order.id) })
+    .start() // registers with every hub in the background
     .await?;
+app.await_hub(std::time::Duration::from_secs(30)).await;
+tokio::signal::ctrl_c().await.ok();
+app.shutdown().await; // leaves the hubs, drains the handlers, stops the processors
+# Ok(())
+# }
 ```
 
 A guard may read the message, and a handler may refuse with a plain message (the caller reads `HANDLER_ERROR` with
 exactly that text):
 
-```rust
+```rust,no_run
+# use serde::{Deserialize, Serialize};
+# use snodra_messaging::{Command, MessageSchema, message_type};
+# #[derive(Serialize, Deserialize, MessageSchema)]
+# struct CancelOrder { owner: String, shipped: bool }
+# message_type!(CancelOrder, "orders.CancelOrder");
+# impl Command for CancelOrder { type Reply = (); }
+use std::time::Duration;
+
+use snodra_messaging::{Config, Guard, MessagingError, SnodraMessaging};
+
+# async fn run() -> Result<(), MessagingError> {
 // A guard needs a JWKS to verify the caller's token: SNODRA_JWKS_URL and SNODRA_ISSUER.
 let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
@@ -139,15 +188,126 @@ let app = SnodraMessaging::builder(Config::from_env()?)
     .start()
     .await?;
 app.await_registered(Duration::from_secs(30)).await?; // Ok(false) at the timeout; Err on a refusal
+# Ok(())
+# }
 ```
 
 Settings come from the environment (`SNODRA_*`, and `SNODRA_SERVER_*` for the hub client) with
-`Config::from_env()`.
+`Config::from_env()`. Sending is `app.commands().send_command(&command, SendOptions::default())` and
+`app.queries().send_query(&query, options)`; inside a handler the caller's correlation id and token are forwarded.
+
+## An event
+
+An event is a message type too. Build the service with one event store and one message store, publish inside the
+transaction that holds the service's own writes, and handle it in the processor that owns the subscription. On the
+SQL message store (`snodra-messaging-sqlx`, PostgreSQL here: `$1` is `?` on MySQL):
+
+```rust,no_run
+# use std::sync::Arc;
+# use serde::{Deserialize, Serialize};
+# use snodra_messaging::event_store::EventStore;
+# use snodra_messaging::store::MessageStore;
+# use snodra_messaging::{Command, Config, Event, MessageSchema, MessagingError, SnodraMessaging, message_type};
+# use snodra_messaging_sqlx::{SqlxStore, SqlxTxExt};
+# use sqlx::Postgres;
+# #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+# pub struct PlaceOrder { pub id: String, pub item: String }
+# message_type!(PlaceOrder, "orders.PlaceOrder");
+# impl Command for PlaceOrder { type Reply = String; }
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+pub struct OrderPlaced {
+    pub id: String,
+}
+message_type!(OrderPlaced, "orders.OrderPlaced");
+impl Event for OrderPlaced {}
+
+# async fn run(events: Arc<dyn EventStore>, store: SqlxStore) -> Result<(), MessagingError> {
+let builder = SnodraMessaging::builder(Config::from_env()?)
+    .await?
+    .event_store(events); // where the relay publishes and the processors read
+let bus = builder.events();
+let txs = store.tx();
+let app = builder
+    .store(Arc::new(store)) // the outbox and the processed-event markers
+    .command::<PlaceOrder, _, _>(move |order, _ctx| {
+        let (bus, txs) = (bus.clone(), Arc::clone(&txs));
+        async move {
+            // One transaction: the service's own row and the outbox entry commit together.
+            let mut tx = txs.begin().await?;
+            let written = async {
+                sqlx::query("INSERT INTO orders (id, item, status) VALUES ($1, $2, 'PLACED')")
+                    .bind(&order.id)
+                    .bind(&order.item)
+                    .execute(tx.connection::<Postgres>())
+                    .await
+                    .map_err(|e| MessagingError::Storage(e.to_string()))?;
+                let placed = OrderPlaced { id: order.id.clone() };
+                bus.publish_in(&placed, Some(&order.id), &mut tx).await
+            }
+            .await;
+            match written {
+                Ok(()) => {
+                    txs.commit(&mut tx).await?;
+                    Ok(order.id)
+                }
+                Err(e) => {
+                    txs.abort(&mut tx).await;
+                    Err(e)
+                }
+            }
+        }
+    })
+    // In this service or any other: the handler's writes and its marker commit together.
+    .event_in::<OrderPlaced, _, _>("orders", |placed, ctx| async move {
+        let mut tx = ctx.tx.lock().await;
+        sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1")
+            .bind(&placed.id)
+            .execute(tx.connection::<Postgres>())
+            .await
+            .map_err(|e| MessagingError::Storage(e.to_string()))?;
+        Ok(())
+    })
+    .start()
+    .await?;
+# Ok(())
+# }
+```
+
+The relay in every instance publishes what the outbox holds, at least once; a redelivered event finds its
+`processor:orders:<eventId>` marker and is skipped. The key is the order key: events with one key reach a processor
+in publish order. A handler registered with `.event` instead of `.event_in` runs in the `default` processor, with the
+sagas. `EventBus::publish(&event, key)` appends outside any transaction, and an event handler publishes in its own
+with `events.publish_in(&event, key, &mut *ctx.tx.lock().await)`.
+
+The service's own code works the dead letters, the parked saga events and the pause as the hub's dashboard does: in
+mode `collection`, `app.dead_letters().retry(id)` returns a `RetryResult` (`Retried`, `Failed`, `Blocked` behind its
+key's head and so on), `app.saga_failures().retry(id)` applies a parked saga event once, and
+`app.processor_control().pause("orders")` pauses the processor on every instance.
 
 ## Documentation
 
-Quick start, the settings map, the add-ons and the conformance kits: **<https://snodra.damoreira.com/docs/messaging/rust/>**.
-Other languages: <https://snodra.damoreira.com/>.
+The library needs **Snodra Server 0.8 or later**: the hub's schema catalogue is on by default and refuses a
+`Register` without contracts, which this library declares for every handled command and query type and every
+consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
+the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
+(`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in
+another language that serves the same type must declare the same checked-in schema as this one
+([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
+
+- [Quick start](https://snodra.damoreira.com/docs/messaging/rust/quickstart/),
+  [configuration](https://snodra.damoreira.com/docs/messaging/rust/configuration/) (every `SNODRA_*` variable and
+  hub credential), [API](https://snodra.damoreira.com/docs/messaging/rust/api/) (handlers, queries, processors and
+  their control), [sagas](https://snodra.damoreira.com/docs/messaging/rust/sagas/),
+  [dead letters](https://snodra.damoreira.com/docs/messaging/rust/dead-letters/) and
+  [testing](https://snodra.damoreira.com/docs/messaging/rust/testing/) (the saga fixture and the in-process hub):
+  **<https://snodra.damoreira.com/docs/messaging/rust/>**, and <https://docs.rs/snodra-messaging> for the crate.
+- The add-ons: [Add-ons](https://snodra.damoreira.com/docs/add-ons/), and each crate's README; the conformance kits
+  they pass (feature `testing`): [event stores](https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#the-conformance-kit)
+  and [message stores](https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-conformance-kit).
+- Complete services: [`examples/orders-sql`](examples/orders-sql/src/lib.rs) (the event above, on PostgreSQL) and
+  [`examples/service-c`](examples/service-c/) (queries, a saga, a partner topic and a webhook, on Kafka and MongoDB).
+- The library speaks the Snodra protocol (`snodra.hub.v1`, `proto/hub.proto`).
+- The other languages: <https://snodra.damoreira.com/>.
 
 ## Contributing
 
@@ -161,10 +321,11 @@ or `perf` is the next patch. Anything else (`docs`, `test`, `chore`, `ci`, `refa
 `style`) releases nothing.
 
 All six crates share one version: `workspace.package.version` in `Cargo.toml`. CI checks that every
-crate packages at the new version. Then it commits `release: X.Y.Z` (`Cargo.toml`, `Cargo.lock` and
-the install lines of this README) and tags `vX.Y.Z`. The release workflow builds the tagged crates
-once more, publishes them to crates.io in dependency order (the derive crate first, then the core), and then creates the GitHub
-release. Pull before you push: `main` then carries that commit.
+crate packages at the new version. Then it commits `release: X.Y.Z` (`Cargo.toml`, `Cargo.lock` and the install
+lines of this README and of every crate README, which name the minor, `"X.Y"`: `scripts/bump-version.sh`) and tags
+`vX.Y.Z`. The release workflow builds the tagged crates once more, publishes them to crates.io in dependency order
+(the derive crate first, then the core), and then creates the GitHub release. Pull before you push: `main` then
+carries that commit.
 
 - Below 1.0.0, any `type!:` subject and any line starting `BREAKING CHANGE:` in a message count as a
   minor, never a major. 1.0.0 is declared by hand.

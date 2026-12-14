@@ -1,39 +1,92 @@
-# snodra-messaging-sqlx
+<p align="center">
+  <img alt="Snodra Messaging for Rust mascot" src="https://raw.githubusercontent.com/snodra/snodra-messaging-rs/main/docs/assets/brand/svg/snodra-messaging.svg" width="120">
+</p>
 
-The SQL message store of snodra-messaging: the outbox, the processed events, the dead letters, the processor
-control, the external calls and the sagas in the service's own **PostgreSQL** (feature `postgres`) or **MySQL** (feature
-`mysql`) database, through [`sqlx`](https://docs.rs/sqlx) 0.9. It writes the specification's
-[SQL layout](https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-sql-layout) with its values and meanings, so
-services written with any Snodra library can share one database.
+<h1 align="center">snodra-messaging-sqlx</h1>
+
+<p align="center">
+  The PostgreSQL and MySQL message store for the Snodra messaging suite.
+</p>
+
+<p align="center">
+  <a href="https://crates.io/crates/snodra-messaging-sqlx"><img alt="crates.io" src="https://img.shields.io/crates/v/snodra-messaging-sqlx"></a>
+  <a href="https://snodra.damoreira.com/docs/add-ons/sql-message-store/"><img alt="docs" src="https://img.shields.io/badge/docs-snodra.damoreira.com-0B5FFF"></a>
+  <a href="https://github.com/snodra/snodra-messaging-rs/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+---
+
+## What it is
+
+The SQL message-store add-on of `snodra-messaging`: the outbox, the processed events, the dead letters, the processor
+control, the external calls and the sagas in the service's own **PostgreSQL** (feature `postgres`) or **MySQL**
+(feature `mysql`) database, through [`sqlx`](https://docs.rs/sqlx) 0.9. It writes the specification's
+[SQL layout](https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-sql-layout) with its values
+and meanings, so services written with any Snodra library can share one database.
+
+## Install
 
 ```toml
-snodra-messaging-sqlx = { git = "...", default-features = false, features = ["postgres"] }
+[dependencies]
+snodra-messaging-sqlx = "0.16"
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres"] }
 ```
 
-```rust
+It needs Rust 1.99 or later and depends on `snodra-messaging` of the same version and on `sqlx` 0.9 with rustls (no
+OpenSSL). Its features `postgres` and `mysql` are both on by default; a service on one database turns the other off
+(`default-features = false, features = ["postgres"]`), and gives `sqlx` the same one.
+
+## Usage
+
+```rust,no_run
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use snodra_messaging::event_store::EventStore;
+use snodra_messaging::{Config, Event, MessageSchema, MessagingError, SnodraMessaging, message_type};
 use snodra_messaging_sqlx::{SqlxSettings, SqlxStore, SqlxTxExt};
 
-let pool = sqlx::postgres::PgPoolOptions::new().max_connections(10).connect(&url).await?;
-let app = SnodraMessaging::builder(Config::from_env()?).await?
-    .store(Arc::new(SqlxStore::postgres(pool).with_settings(SqlxSettings::from_env()?)))
-    .event_store(events)
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+struct OrderPlaced {
+    id: String,
+}
+message_type!(OrderPlaced, "orders.OrderPlaced");
+impl Event for OrderPlaced {}
+
+# async fn run(url: &str, events: Arc<dyn EventStore>) -> Result<(), MessagingError> {
+let storage = |e: sqlx::Error| MessagingError::Storage(e.to_string());
+let pool = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(10)
+    .connect(url)
+    .await
+    .map_err(storage)?;
+let store = SqlxStore::postgres(pool).with_settings(SqlxSettings::from_env()?);
+let app = SnodraMessaging::builder(Config::from_env()?)
+    .await?
+    .store(Arc::new(store)) // the outbox, the markers and every other port
+    .event_store(events) // where the relay publishes and the processors read
     .event::<OrderPlaced, _, _>(|placed, ctx| async move {
+        // The handler's row joins the transaction of the event, with its processed-event marker.
         let mut tx = ctx.tx.lock().await;
-        sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1")
+        sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1") // PostgreSQL; ? on MySQL
             .bind(&placed.id)
             .execute(tx.connection::<sqlx::Postgres>())
             .await
             .map_err(|e| MessagingError::Storage(e.to_string()))?;
         Ok(())
     })
-    .start()
+    .start() // checks the server, then applies the schema
     .await?;
+# Ok(())
+# }
 ```
 
-`SqlxStore::mysql(pool)` is the same on a `MySqlPool`. `examples/orders-sql` is a complete small service.
+`SqlxStore::mysql(pool)` is the same on a `MySqlPool`. A command handler begins a transaction with
+`store.tx().begin()` and passes it to `EventBus::publish_in`;
+[`examples/orders-sql`](https://github.com/snodra/snodra-messaging-rs/tree/main/examples/orders-sql) is a complete
+small service.
 
-## Requirements
+### Requirements
 
 | Database | Minimum | Checked at startup |
 |---|---|---|
@@ -62,7 +115,7 @@ TLS to the database goes through sqlx's rustls (`tls-rustls-ring-native-roots`, 
 or the URL (`sslmode=verify-full`, `ssl-mode=VERIFY_IDENTITY`). The store never logs the pool's connect options, and its
 `Debug` shows the dialect and the settings only (the options hold the password).
 
-## Settings
+### Settings
 
 | Setting | Variable | Default | What it does |
 |---|---|---|---|
@@ -74,7 +127,7 @@ or the URL (`sslmode=verify-full`, `ssl-mode=VERIFY_IDENTITY`). The store never 
 `SqlxSettings::from_env()` reads the two variables;
 the retentions and `SNODRA_STORE_INIT_SCHEMA` are the core `Config`'s.
 
-## Schema
+### Schema
 
 The schema files are the specification's reference files, byte for byte (a test pins their SHA-256), embedded in the crate:
 `schema::POSTGRESQL_V1` (`db/snodra/postgresql/V1__snodra.sql`) and `schema::MYSQL_V1` (`db/snodra/mysql/V1__snodra.sql`).
@@ -95,7 +148,7 @@ the [specification's reference schema](https://snodra.damoreira.com/docs/library
   `V2__snodra.sql`, applied over V1. Code that knows version n works on a database at version n or later, and refuses one
   below n.
 
-## Values
+### Values
 
 The values the shared layout fixes, so every library reads the others' rows:
 
@@ -114,7 +167,7 @@ The values the shared layout fixes, so every library reads the others' rows:
   decimal positions are ordered by value, the others by their bytes.
 - **Enums** by their stored names (`IN_PROGRESS`, `SCHEDULED`, `COMMAND`, `HANDLER_FAILED`, `NO_HANDLER`, `reset`, ...).
 
-## Limits
+### Limits
 
 Lengths in characters (Unicode code points). Over its bound a value is refused before anything is written, with an
 `InvalidMessage` naming the field and its length (never the value), not retried; free text is cut, not refused.
@@ -134,7 +187,7 @@ The character U+0000 is refused in every text value and JSON string (PostgreSQL 
 dead letter's payload holding one is kept as `payload_binary`. Identifiers are compared by their bytes on both databases
 (`COLLATE "C"`, `utf8mb4_0900_bin`): case, accents and trailing spaces matter.
 
-## Transactions
+### Transactions
 
 - `TxProvider::begin` takes a connection from the pool and begins a transaction on it through sqlx's own transaction
   manager, at the database's default isolation (the session is checked to be in a transaction: a statement-mode pooler
@@ -183,7 +236,7 @@ dead letter's payload holding one is kept as `payload_binary`. Identifiers are c
   `StoreError::Failed(Storage)`. On PostgreSQL a failed statement aborts the caller's transaction: the store never lets a
   duplicate happen there where it expects one (`ON CONFLICT DO NOTHING`), and the core aborts the attempt on any error.
 
-## The relay wake-up (PostgreSQL)
+### The relay wake-up (PostgreSQL)
 
 Every append runs `SELECT pg_notify('snodra_outbox', '')` in its transaction (delivered at the commit, dropped by a
 rollback). While a relay runs, the store listens (`LISTEN snodra_outbox`, sqlx's `PgListener`) on a connection of its own
@@ -194,7 +247,7 @@ the relay wakes whenever listening starts again and keeps polling meanwhile. A c
 in transaction mode cannot carry the LISTEN: there, set `SNODRA_STORE_SQL_NOTIFY=false`. **MySQL** has no notification: the
 relay polls (`SNODRA_OUTBOX_POLL_INTERVAL_MS`).
 
-## Retention
+### Retention
 
 A purge every `purge_interval` deletes, in batches of 1000 (each its own transaction): sent outbox entries, markers,
 external calls, ended sagas (their associations by cascade), dispatched and given-up dispatch entries, fired or cancelled
@@ -202,9 +255,31 @@ deadlines and parked saga failures older than their retention, the expired dead 
 Unsent entries, live sagas and scheduled deadlines are never deleted. A dead letter past its `expire_at` is gone at once for
 every read. `SqlxStore::purge_expired(&config)` runs it by hand.
 
-## Tests
+## Documentation
 
-`tests/conformance.rs` runs the whole store conformance kit on `postgres:17.7` and `mysql:8.4.7`; `tests/layout.rs` pins the
-stored values (golden values, hashes computed independently) and reads rows written in the shared layout by plain SQL;
-`tests/behaviour.rs` the transactions with the service, the bounds, the schema, the purge and the concurrency rules on both;
-`tests/notify.rs` the PostgreSQL wake-up. They need Docker (`DOCKER_HOST=unix://$HOME/.rd/docker.sock` on Rancher Desktop).
+The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/sql-message-store/>; the SQL layout
+and the message-store contract: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>; the
+library's pages: <https://snodra.damoreira.com/docs/messaging/rust/>; the crate's API:
+<https://docs.rs/snodra-messaging-sqlx>.
+
+## Contributing
+
+Branches off `main`, conventional commits, a pull request with a green workflow.
+
+`tests/conformance.rs` runs the whole store conformance kit on `postgres:17.7` and `mysql:8.4.7`; `tests/layout.rs`
+pins the stored values (golden values, hashes computed independently) and reads rows written in the shared layout by
+plain SQL; `tests/behaviour.rs` the transactions with the service, the bounds, the schema, the purge and the
+concurrency rules on both; `tests/notify.rs` the PostgreSQL wake-up. They start the databases through Testcontainers
+and need Docker (`DOCKER_HOST=unix://$HOME/.rd/docker.sock` on Rancher Desktop):
+
+```sh
+cargo test -p snodra-messaging-sqlx
+```
+
+## Releases
+
+Released with every crate of the repository, under one version: [Releases](https://github.com/snodra/snodra-messaging-rs#releases).
+
+## License
+
+[Apache-2.0](https://github.com/snodra/snodra-messaging-rs/blob/main/LICENSE) © 2026 Guilherme D'Amoreira.

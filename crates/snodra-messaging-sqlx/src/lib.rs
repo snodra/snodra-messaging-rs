@@ -36,6 +36,11 @@
 //! [`MessageStore::check_schema`]: snodra_messaging::store::MessageStore::check_schema
 //! [`MessageStore::use_clock`]: snodra_messaging::store::MessageStore::use_clock
 
+/// The README's Rust blocks, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod control;
 #[cfg(any(feature = "postgres", feature = "mysql"))]

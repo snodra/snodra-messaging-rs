@@ -19,6 +19,11 @@
 //! application's clock (the builder's, [`MessageStore::use_clock`]; the system clock until then),
 //! never the database's.
 
+/// The README's Rust blocks, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 use std::sync::{Arc, RwLock};
 
 use futures::future::BoxFuture;

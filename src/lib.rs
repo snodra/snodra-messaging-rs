@@ -8,6 +8,11 @@
 // The derive's output names this crate as `::snodra_messaging`, also inside it.
 extern crate self as snodra_messaging;
 
+/// The README's Rust blocks, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 pub mod app;
 pub mod codec;
 pub mod config;

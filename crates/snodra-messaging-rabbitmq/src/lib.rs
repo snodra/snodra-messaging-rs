@@ -155,6 +155,11 @@
 //! CA file: the client verifies the nodes only against one, and the store never connects
 //! unverified (the client's "trust everything" mode is never used).
 
+/// The README's Rust blocks, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 use std::cmp::Ordering;
 use std::sync::Arc;
 

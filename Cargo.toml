@@ -81,5 +81,8 @@ mongodb = "3.9.1"
 # Tests that need Kafka run on the Kafka add-on, and prepare topics and records with rdkafka.
 snodra-messaging-kafka = { path = "crates/snodra-messaging-kafka" }
 rdkafka = { version = "0.39.0", features = ["cmake-build"] }
+# The README's event example (a doctest) runs on the SQL add-on, as examples/orders-sql does.
+snodra-messaging-sqlx = { path = "crates/snodra-messaging-sqlx", default-features = false, features = ["postgres"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres"] }
 # The in-memory metric exporter the metrics tests read back (as snodra-server's).
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics", "testing"] }

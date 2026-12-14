@@ -12,6 +12,11 @@
 //! The output names the core crate as `snodra_messaging`: a dependent crate uses it under that
 //! name (a renamed dependency is not supported).
 
+/// The README's Rust blocks, run as doctests (a proc-macro crate exports only its macros).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;

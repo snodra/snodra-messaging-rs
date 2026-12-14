@@ -46,6 +46,11 @@
 //! time, so a distroless image works). Without it, a configuration asking for TLS is refused when
 //! the store or browser opens, naming the feature.
 
+/// The README's Rust blocks, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
