@@ -92,7 +92,7 @@ Configuration is the crate's `Config::from_env`: `SNODRA_SERVICE_NAME` (`service
 `SNODRA_MONGODB_URI` (its database, the message store of `snodra-messaging-mongo`, whose indexes `start()` creates
 with the config's retentions).
 
-Metrics (the crate README's "Metrics"): with `SNODRA_OTLP_ENDPOINT` set (OTLP/gRPC, e.g.
+Metrics (the signal names: https://snodra.damoreira.com/docs/integrations/opentelemetry/#signal-names): with `SNODRA_OTLP_ENDPOINT` set (OTLP/gRPC, e.g.
 `http://otel-lgtm:4317`) `src/telemetry.rs` installs an OTLP meter provider as the global one before the messaging is
 built, with the resource `service.name` = `SNODRA_SERVICE_NAME` and `service.instance.id` = the instance id the hub
 sees, and exports every 60 s (`OTEL_METRIC_EXPORT_INTERVAL`, ms, changes it); the library's series then reach

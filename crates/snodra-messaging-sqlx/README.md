@@ -28,7 +28,7 @@ and meanings, so services written with any Snodra library can share one database
 
 ```toml
 [dependencies]
-snodra-messaging-sqlx = "0.16"
+snodra-messaging-sqlx = "0.16" # PostgreSQL only: add default-features = false, features = ["postgres"]
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres"] }
 ```
 

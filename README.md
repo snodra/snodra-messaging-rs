@@ -222,6 +222,7 @@ message_type!(OrderPlaced, "orders.OrderPlaced");
 impl Event for OrderPlaced {}
 
 # async fn run(events: Arc<dyn EventStore>, store: SqlxStore) -> Result<(), MessagingError> {
+// events: an event-store add-on; store: an SqlxStore, built as in the snodra-messaging-sqlx README
 let builder = SnodraMessaging::builder(Config::from_env()?)
     .await?
     .event_store(events); // where the relay publishes and the processors read

@@ -9,7 +9,8 @@
 //!
 //! Instruments are named with dots; the OTLP→Prometheus translation
 //! turns the dots into underscores, adds the unit suffix (`s` → `_seconds`) and `_total` to a
-//! counter, which gives the series of the README's Metrics section (`snodra.outbox.published` is
+//! counter, which gives the series listed at
+//! <https://snodra.damoreira.com/docs/integrations/opentelemetry/#signal-names> (`snodra.outbox.published` is
 //! `snodra_outbox_published_total`). Every label value comes from a bounded set: a type this
 //! service registered (a foreign one is [`OTHER`]), a processor name, an outcome, a state.
 //!
