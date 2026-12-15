@@ -73,6 +73,9 @@ them are indistinguishable in front of the server and on the event store.
   or subscription flag is `ALREADY_EXISTS` (so two services cannot own one command type), and a first message that is
   not a `Register` closes the stream. Each hub names itself in its ack (`hub_id`), so two `InProcessHub`s in one test
   are two hubs and the multi-hub path is exercised.
+- **Checked by tests anyone can run**: the 39 checks of the conformance runner against its reference service, which is
+  built on a released `snodra-messaging` ([snodra-conformance](https://github.com/snodra/snodra-conformance)), the
+  event-store and message-store kits on every store add-on, and end-to-end tests against the real hub image.
 
 ## Install
 
@@ -280,15 +283,16 @@ in publish order. A handler registered with `.event` instead of `.event_in` runs
 sagas. `EventBus::publish(&event, key)` appends outside any transaction, and an event handler publishes in its own
 with `events.publish_in(&event, key, &mut *ctx.tx.lock().await)`.
 
-The service's own code works the dead letters, the parked saga events and the pause as the hub's dashboard does: in
-mode `collection`, `app.dead_letters().retry(id)` returns a `RetryResult` (`Retried`, `Failed`, `Blocked` behind its
-key's head and so on), `app.saga_failures().retry(id)` applies a parked saga event once, and
-`app.processor_control().pause("orders")` pauses the processor on every instance.
+The service's own code works the dead letters and the pause as the hub's dashboard does: in mode `collection`,
+`app.dead_letters().retry(id)` returns a `RetryResult` (`Retried`, `Failed`, `Blocked` behind its key's head and so
+on) and `app.processor_control().pause("orders")` pauses the processor on every instance. It also works the parked
+saga events, which the dashboard does not: `app.saga_failures().retry(id)` applies a parked saga event once.
 
 ## Documentation
 
-The library needs **Snodra Server 0.8 or later**: the hub's schema catalogue is on by default and refuses a
-`Register` without contracts, which this library declares for every handled command and query type and every
+The library needs **Snodra Server 0.8 or later**: it speaks that release's `hub.proto`, and a 0.7 hub reports a
+dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and refuses
+a `Register` without contracts, which this library declares for every handled command and query type and every
 consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
 the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
 (`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in
