@@ -112,6 +112,15 @@ impl MessageStore for MongoStore {
         Box::pin(async move { self.ensure_indexes(&MongoIndexSettings::from(config)).await })
     }
 
+    /// Every index of `config`'s retentions exists as [`init_schema`](Self::init_schema) would
+    /// create it (keys, uniqueness, partial filter, TTL); otherwise an error naming every index
+    /// that differs, and for a TTL the retention's setting and both values.
+    fn check_schema<'a>(&'a self, config: &'a Config) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            indexes::check_indexes(&self.db, &MongoIndexSettings::from(config)).await
+        })
+    }
+
     fn use_clock(&self, clock: Clock) {
         *self
             .clock

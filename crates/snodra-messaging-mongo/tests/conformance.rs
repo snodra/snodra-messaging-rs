@@ -208,6 +208,50 @@ async fn a_changed_retention_fails_until_its_ttl_index_is_changed() {
         .expect("the changed index is accepted");
 }
 
+/// B8: with `SNODRA_STORE_INIT_SCHEMA` off the store checks its indexes and their TTLs, and fails
+/// naming what differs (a missing index, a TTL of another retention); the indexes it creates pass.
+#[tokio::test]
+async fn the_schema_check_names_every_missing_or_different_index() {
+    let (_container, client) = mongo().await;
+    let db = client.database(&format!("t{}", uuid::Uuid::new_v4().simple()));
+    let store = MongoStore::new(client, db.clone());
+    let config = snodra_messaging::Config::new("svc", "static://hub:7000");
+    let missing = store
+        .check_schema(&config)
+        .await
+        .unwrap_err()
+        .into_messaging()
+        .to_string();
+    for index in [
+        "outbox index sentAt_ttl is missing",
+        "deadlines index finishedAt_ttl is missing",
+        "dead_letters index dead_letters_expire is missing",
+    ] {
+        assert!(missing.contains(index), "{index}: {missing}");
+    }
+    store.init_schema(&config).await.expect("init");
+    store
+        .check_schema(&config)
+        .await
+        .expect("the indexes init_schema creates pass");
+    // Another retention: the TTL differs, named with the setting and both values.
+    let mut other = config.clone();
+    other.outbox_retention = Duration::from_secs(3600);
+    let changed = store
+        .check_schema(&other)
+        .await
+        .unwrap_err()
+        .into_messaging()
+        .to_string();
+    assert!(
+        changed.contains("sentAt_ttl")
+            && changed.contains("SNODRA_OUTBOX_RETENTION_MS")
+            && changed.contains("7d")
+            && changed.contains("1h"),
+        "{changed}"
+    );
+}
+
 /// C5: a transaction that is not the MongoDB store's (another store's, or one of another
 /// MongoDB client) is refused: a write outside the caller's transaction would break the rule.
 #[tokio::test]

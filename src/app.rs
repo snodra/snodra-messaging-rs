@@ -983,7 +983,7 @@ impl SnodraMessagingBuilder {
             if config.store_init_schema {
                 store.init_schema(&config).await?;
             } else {
-                store.check_schema().await?;
+                store.check_schema(&config).await?;
             }
         }
         let saga_metrics: Arc<dyn SagaMetrics> =

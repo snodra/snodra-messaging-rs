@@ -149,7 +149,7 @@ impl MessageStore for SqlxStore {
     }
 
     /// The server checked, and the schema at version 1 or later.
-    fn check_schema(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+    fn check_schema<'a>(&'a self, _config: &'a Config) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.require_schema())
     }
 

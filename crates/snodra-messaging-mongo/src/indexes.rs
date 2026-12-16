@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use mongodb::bson::{Document, doc};
+use futures::TryStreamExt;
+use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Database, IndexModel};
 use snodra_messaging::Config;
@@ -119,14 +120,278 @@ impl MongoIndexSettings {
     }
 }
 
-fn index(keys: Document, name: &str, configure: impl FnOnce(&mut IndexOptions)) -> IndexModel {
-    let mut options = IndexOptions::builder().name(name.to_string()).build();
-    configure(&mut options);
-    IndexModel::builder().keys(keys).options(options).build()
+/// One index of the store: its collection, name, keys, uniqueness, partial filter and TTL (with
+/// the setting of the retention it comes from).
+struct Spec {
+    collection: &'static str,
+    name: &'static str,
+    keys: Document,
+    unique: bool,
+    partial: Option<Document>,
+    ttl: Option<(Duration, Option<&'static str>)>,
 }
 
-fn ttl(after: Duration) -> impl FnOnce(&mut IndexOptions) {
-    move |o| o.expire_after = Some(after)
+fn spec(collection: &'static str, name: &'static str, keys: Document) -> Spec {
+    Spec {
+        collection,
+        name,
+        keys,
+        unique: false,
+        partial: None,
+        ttl: None,
+    }
+}
+
+impl Spec {
+    fn ttl(mut self, after: Duration, retention: Option<&'static str>) -> Spec {
+        self.ttl = Some((after, retention));
+        self
+    }
+
+    fn partial(mut self, filter: Document) -> Spec {
+        self.partial = Some(filter);
+        self
+    }
+
+    fn unique(mut self) -> Spec {
+        self.unique = true;
+        self
+    }
+
+    fn model(&self) -> IndexModel {
+        let mut options = IndexOptions::builder().name(self.name.to_string()).build();
+        if self.unique {
+            options.unique = Some(true);
+        }
+        options.partial_filter_expression = self.partial.clone();
+        options.expire_after = self.ttl.map(|(after, _)| after);
+        IndexModel::builder()
+            .keys(self.keys.clone())
+            .options(options)
+            .build()
+    }
+
+    /// What differs between this index and `existing` (its `listIndexes` document).
+    fn differences(&self, existing: &Document) -> Vec<String> {
+        let mut out = Vec::new();
+        let keys = existing.get_document("key").cloned().unwrap_or_default();
+        if keys != self.keys {
+            out.push(format!("keys are {keys}, not {}", self.keys));
+        }
+        let unique = existing.get_bool("unique").unwrap_or(false);
+        if unique != self.unique {
+            out.push(if self.unique {
+                "it is not unique".to_string()
+            } else {
+                "it is unique".to_string()
+            });
+        }
+        let partial = existing.get_document("partialFilterExpression").ok();
+        if !same_filter(partial, self.partial.as_ref()) {
+            out.push(format!(
+                "partial filter is {}, not {}",
+                partial.map_or("none".to_string(), ToString::to_string),
+                self.partial
+                    .as_ref()
+                    .map_or("none".to_string(), ToString::to_string)
+            ));
+        }
+        let ttl = existing.get("expireAfterSeconds").and_then(|v| match v {
+            Bson::Int32(n) => Some(i64::from(*n)),
+            Bson::Int64(n) => Some(*n),
+            Bson::Double(n) => Some(*n as i64),
+            _ => None,
+        });
+        let wanted = self.ttl.map(|(after, _)| after.as_secs() as i64);
+        match (ttl, wanted) {
+            (None, None) => {}
+            (Some(t), None) => out.push(format!(
+                "it is a TTL index (expireAfterSeconds {t}), not a plain one"
+            )),
+            (None, Some(w)) => out.push(format!(
+                "it is not a TTL index (expireAfterSeconds {w})"
+            )),
+            (Some(t), Some(w)) if t != w => out.push(match self.ttl.and_then(|(_, r)| r) {
+                Some(retention) => format!(
+                    "TTL {} differs from {retention} {} (another instance's retention, or a retention that changed)",
+                    duration_text(Duration::from_secs(t.max(0) as u64)),
+                    duration_text(Duration::from_secs(w as u64))
+                ),
+                None => format!("TTL expireAfterSeconds {t}, not {w}"),
+            }),
+            _ => {}
+        }
+        out
+    }
+}
+
+/// Two partial filters as documents, whatever their key order.
+fn same_filter(a: Option<&Document>, b: Option<&Document>) -> bool {
+    fn normal(d: &Document) -> std::collections::BTreeMap<String, Bson> {
+        d.iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    Bson::Document(inner) => {
+                        Bson::Document(normal(inner).into_iter().collect::<Document>())
+                    }
+                    other => other.clone(),
+                };
+                (k.clone(), v)
+            })
+            .collect()
+    }
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => normal(a) == normal(b),
+        _ => false,
+    }
+}
+
+/// Every index of the store for `settings`.
+fn specs(settings: &MongoIndexSettings) -> Vec<Spec> {
+    let live = doc! { "ended": false };
+    vec![
+        // What the relay's claim matches (sentAt unset) and sorts by.
+        spec(
+            OUTBOX_COLLECTION,
+            "sentAt_1_createdAt_1_seq_1",
+            doc! { "sentAt": 1, "createdAt": 1, "seq": 1 },
+        ),
+        spec(OUTBOX_COLLECTION, "sentAt_ttl", doc! { "sentAt": 1 }).ttl(
+            settings.outbox_retention,
+            Some("SNODRA_OUTBOX_RETENTION_MS"),
+        ),
+        spec(
+            PROCESSED_EVENTS_COLLECTION,
+            "processedAt_ttl",
+            doc! { "processedAt": 1 },
+        )
+        .ttl(
+            settings.idempotency_retention,
+            Some("SNODRA_IDEMPOTENCY_RETENTION_MS"),
+        ),
+        spec(
+            EXTERNAL_CALLS_COLLECTION,
+            "updatedAt_ttl",
+            doc! { "updatedAt": 1 },
+        )
+        .ttl(
+            settings.external_calls_retention,
+            Some("SNODRA_EXTERNAL_CALLS_RETENTION_MS"),
+        ),
+        // Sequencing and retry order, listing, and the TTL on `expireAt` (an expired letter
+        // disappears and unblocks its key).
+        spec(
+            DEAD_LETTERS_COLLECTION,
+            "dead_letters_processor_key_offset",
+            doc! { "processor": 1, "key": 1, "offset": 1 },
+        ),
+        spec(
+            DEAD_LETTERS_COLLECTION,
+            "dead_letters_processor_parked",
+            doc! { "processor": 1, "parkedAt": 1 },
+        ),
+        spec(
+            DEAD_LETTERS_COLLECTION,
+            "dead_letters_expire",
+            doc! { "expireAt": 1 },
+        )
+        .ttl(Duration::ZERO, None),
+        // The association and start-key indexes are partial on `ended: false`, so ended
+        // instances neither route events nor hold a start key.
+        spec(
+            SAGAS_COLLECTION,
+            "type_associations_live",
+            doc! { "type": 1, "associations.k": 1, "associations.v": 1 },
+        )
+        .partial(live),
+        spec(
+            SAGAS_COLLECTION,
+            "startKey_live_unique",
+            doc! { "startKey": 1 },
+        )
+        .unique()
+        .partial(doc! { "ended": false, "startKey": { "$exists": true } }),
+        spec(SAGAS_COLLECTION, "endedAt_ttl", doc! { "endedAt": 1 }).ttl(
+            settings.sagas_ended_retention,
+            Some("SNODRA_SAGAS_ENDED_RETENTION_MS"),
+        ),
+        spec(
+            SAGA_DISPATCH_COLLECTION,
+            "sagaId_1_seq_1",
+            doc! { "sagaId": 1, "seq": 1 },
+        ),
+        // What the relay's due-saga aggregation matches (dispatchedAt and failedAt unset) and
+        // sorts by (sagaId, seq).
+        spec(
+            SAGA_DISPATCH_COLLECTION,
+            "dispatchedAt_1_failedAt_1_sagaId_1_seq_1",
+            doc! { "dispatchedAt": 1, "failedAt": 1, "sagaId": 1, "seq": 1 },
+        ),
+        spec(
+            SAGA_DISPATCH_COLLECTION,
+            "dispatchedAt_ttl",
+            doc! { "dispatchedAt": 1 },
+        )
+        .ttl(
+            settings.sagas_dispatch_retention,
+            Some("SNODRA_SAGAS_DISPATCH_RETENTION_MS"),
+        ),
+        spec(
+            SAGA_DISPATCH_COLLECTION,
+            "failedAt_ttl",
+            doc! { "failedAt": 1 },
+        )
+        .ttl(
+            settings.sagas_failed_retention,
+            Some("SNODRA_SAGAS_FAILED_RETENTION_MS"),
+        ),
+        spec(
+            SAGA_DISPATCH_COLLECTION,
+            "noticePending_noticeNextAt",
+            doc! { "noticeNextAt": 1 },
+        )
+        .partial(doc! { "noticePending": true }),
+        spec(
+            SAGA_DISPATCH_LEASES_COLLECTION,
+            "until_ttl",
+            doc! { "until": 1 },
+        )
+        .ttl(Duration::ZERO, None),
+        spec(
+            DEADLINES_COLLECTION,
+            "status_1_dueAt_1",
+            doc! { "status": 1, "dueAt": 1 },
+        ),
+        spec(
+            DEADLINES_COLLECTION,
+            "sagaId_1_status_1",
+            doc! { "sagaId": 1, "status": 1 },
+        ),
+        spec(
+            DEADLINES_COLLECTION,
+            "finishedAt_ttl",
+            doc! { "finishedAt": 1 },
+        )
+        .ttl(
+            settings.deadlines_retention,
+            Some("SNODRA_DEADLINES_RETENTION_MS"),
+        ),
+        spec(
+            SAGA_FAILURES_COLLECTION,
+            "sagaType_1_lastFailedAt_1",
+            doc! { "sagaType": 1, "lastFailedAt": 1 },
+        ),
+        spec(
+            SAGA_FAILURES_COLLECTION,
+            "lastFailedAt_ttl",
+            doc! { "lastFailedAt": 1 },
+        )
+        .ttl(
+            settings.sagas_failed_retention,
+            Some("SNODRA_SAGAS_FAILED_RETENTION_MS"),
+        ),
+    ]
 }
 
 pub(crate) async fn ensure_indexes(
@@ -134,162 +399,81 @@ pub(crate) async fn ensure_indexes(
     settings: &MongoIndexSettings,
 ) -> Result<(), StoreError> {
     settings.validate()?;
-    let create = |collection: &str, indexes: Vec<IndexModel>| {
-        let collection = db.collection::<Document>(collection);
-        async move { collection.create_indexes(indexes).await.store() }
-    };
-
-    // What the relay's claim matches (sentAt unset) and sorts by.
-    create(
-        OUTBOX_COLLECTION,
-        vec![
-            index(
-                doc! { "sentAt": 1, "createdAt": 1, "seq": 1 },
-                "sentAt_1_createdAt_1_seq_1",
-                |_| {},
-            ),
-            index(
-                doc! { "sentAt": 1 },
-                "sentAt_ttl",
-                ttl(settings.outbox_retention),
-            ),
-        ],
-    )
-    .await?;
-    create(
-        PROCESSED_EVENTS_COLLECTION,
-        vec![index(
-            doc! { "processedAt": 1 },
-            "processedAt_ttl",
-            ttl(settings.idempotency_retention),
-        )],
-    )
-    .await?;
-    create(
-        EXTERNAL_CALLS_COLLECTION,
-        vec![index(
-            doc! { "updatedAt": 1 },
-            "updatedAt_ttl",
-            ttl(settings.external_calls_retention),
-        )],
-    )
-    .await?;
-
-    // Sequencing and retry order, listing, and the TTL on `expireAt` (an expired letter
-    // disappears and unblocks its key).
-    create(
-        DEAD_LETTERS_COLLECTION,
-        vec![
-            index(
-                doc! { "processor": 1, "key": 1, "offset": 1 },
-                "dead_letters_processor_key_offset",
-                |_| {},
-            ),
-            index(
-                doc! { "processor": 1, "parkedAt": 1 },
-                "dead_letters_processor_parked",
-                |_| {},
-            ),
-            index(
-                doc! { "expireAt": 1 },
-                "dead_letters_expire",
-                ttl(Duration::ZERO),
-            ),
-        ],
-    )
-    .await?;
-
-    // The association and start-key indexes are partial on `ended: false`, so ended instances
-    // neither route events nor hold a start key.
-    create(
-        SAGAS_COLLECTION,
-        vec![
-            index(
-                doc! { "type": 1, "associations.k": 1, "associations.v": 1 },
-                "type_associations_live",
-                |o| o.partial_filter_expression = Some(doc! { "ended": false }),
-            ),
-            index(doc! { "startKey": 1 }, "startKey_live_unique", |o| {
-                o.unique = Some(true);
-                o.partial_filter_expression =
-                    Some(doc! { "ended": false, "startKey": { "$exists": true } });
-            }),
-            index(
-                doc! { "endedAt": 1 },
-                "endedAt_ttl",
-                ttl(settings.sagas_ended_retention),
-            ),
-        ],
-    )
-    .await?;
-    create(
-        SAGA_DISPATCH_COLLECTION,
-        vec![
-            index(doc! { "sagaId": 1, "seq": 1 }, "sagaId_1_seq_1", |_| {}),
-            // What the relay's due-saga aggregation matches (dispatchedAt and failedAt unset) and
-            // sorts by (sagaId, seq).
-            index(
-                doc! { "dispatchedAt": 1, "failedAt": 1, "sagaId": 1, "seq": 1 },
-                "dispatchedAt_1_failedAt_1_sagaId_1_seq_1",
-                |_| {},
-            ),
-            index(
-                doc! { "dispatchedAt": 1 },
-                "dispatchedAt_ttl",
-                ttl(settings.sagas_dispatch_retention),
-            ),
-            index(
-                doc! { "failedAt": 1 },
-                "failedAt_ttl",
-                ttl(settings.sagas_failed_retention),
-            ),
-            index(
-                doc! { "noticeNextAt": 1 },
-                "noticePending_noticeNextAt",
-                |o| o.partial_filter_expression = Some(doc! { "noticePending": true }),
-            ),
-        ],
-    )
-    .await?;
-    create(
-        SAGA_DISPATCH_LEASES_COLLECTION,
-        vec![index(doc! { "until": 1 }, "until_ttl", ttl(Duration::ZERO))],
-    )
-    .await?;
-    create(
-        DEADLINES_COLLECTION,
-        vec![
-            index(doc! { "status": 1, "dueAt": 1 }, "status_1_dueAt_1", |_| {}),
-            index(
-                doc! { "sagaId": 1, "status": 1 },
-                "sagaId_1_status_1",
-                |_| {},
-            ),
-            index(
-                doc! { "finishedAt": 1 },
-                "finishedAt_ttl",
-                ttl(settings.deadlines_retention),
-            ),
-        ],
-    )
-    .await?;
-    create(
-        SAGA_FAILURES_COLLECTION,
-        vec![
-            index(
-                doc! { "sagaType": 1, "lastFailedAt": 1 },
-                "sagaType_1_lastFailedAt_1",
-                |_| {},
-            ),
-            index(
-                doc! { "lastFailedAt": 1 },
-                "lastFailedAt_ttl",
-                ttl(settings.sagas_failed_retention),
-            ),
-        ],
-    )
-    .await?;
+    let specs = specs(settings);
+    let mut collections: Vec<&str> = specs.iter().map(|s| s.collection).collect();
+    collections.dedup();
+    for collection in collections {
+        let models: Vec<IndexModel> = specs
+            .iter()
+            .filter(|s| s.collection == collection)
+            .map(Spec::model)
+            .collect();
+        db.collection::<Document>(collection)
+            .create_indexes(models)
+            .await
+            .store()?;
+    }
     Ok(())
+}
+
+/// With init-schema off: every index of `settings` exists with its keys, uniqueness, partial
+/// filter and TTL; otherwise one error naming every difference (the collection and the index; a
+/// TTL that differs names the retention's setting and both values).
+pub(crate) async fn check_indexes(
+    db: &Database,
+    settings: &MongoIndexSettings,
+) -> Result<(), StoreError> {
+    settings.validate()?;
+    let specs = specs(settings);
+    let mut problems: Vec<String> = Vec::new();
+    let mut collections: Vec<&str> = specs.iter().map(|s| s.collection).collect();
+    collections.dedup();
+    for collection in collections {
+        let existing: Vec<Document> = match db
+            .collection::<Document>(collection)
+            .list_indexes()
+            .await
+        {
+            Ok(cursor) => cursor
+                .try_collect::<Vec<IndexModel>>()
+                .await
+                .store()?
+                .into_iter()
+                .map(|m| {
+                    let mut d = m.options.map_or_else(Document::new, |o| {
+                        mongodb::bson::to_document(&o).unwrap_or_default()
+                    });
+                    d.insert("key", m.keys);
+                    d
+                })
+                .collect(),
+            // A collection that does not exist has no index.
+            Err(e) if matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == 26) => {
+                Vec::new()
+            }
+            Err(e) => return Err(StoreError::Failed(MessagingError::Storage(e.to_string()))),
+        };
+        for spec in specs.iter().filter(|s| s.collection == collection) {
+            match existing
+                .iter()
+                .find(|d| d.get_str("name").is_ok_and(|n| n == spec.name))
+            {
+                None => problems.push(format!("{collection} index {} is missing", spec.name)),
+                Some(index) => problems.extend(
+                    spec.differences(index)
+                        .into_iter()
+                        .map(|d| format!("{collection} index {}: {d}", spec.name)),
+                ),
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::Failed(MessagingError::InvalidMessage(format!(
+        "The MongoDB message store's indexes differ from what this configuration needs (SNODRA_STORE_INIT_SCHEMA is off, so they are checked, not created): {}. Create them as the MongoDB layout says, or turn SNODRA_STORE_INIT_SCHEMA on",
+        problems.join("; ")
+    ))))
 }
 
 #[cfg(test)]
@@ -314,6 +498,7 @@ mod tests {
             Duration::from_secs(2 * 86_400)
         );
     }
+
     /// MongoDB's `expireAfterSeconds` is a 32-bit integer: a retention above 2^31-1 seconds is
     /// refused naming the setting, its value and the bound.
     #[test]

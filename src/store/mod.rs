@@ -139,9 +139,11 @@ pub trait MessageStore: Send + Sync {
     fn init_schema<'a>(&'a self, config: &'a Config) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// With `Config::store_init_schema` false (the service applies the schema itself): fails
-    /// unless the database has what this store needs, e.g. an SQL schema at the version it reads
-    /// or later. The default checks nothing.
-    fn check_schema(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+    /// naming what differs unless the database has what this store needs for `config`, e.g. an
+    /// SQL schema at the version it reads or later, or MongoDB indexes with the TTLs of
+    /// `config`'s retentions. The default checks nothing.
+    fn check_schema<'a>(&'a self, config: &'a Config) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = config;
         Box::pin(async { Ok(()) })
     }
 

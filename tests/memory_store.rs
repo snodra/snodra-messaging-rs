@@ -399,7 +399,10 @@ impl MessageStore for HookedStore {
     ) -> futures::future::BoxFuture<'a, Result<(), StoreError>> {
         self.inner.init_schema(config)
     }
-    fn check_schema(&self) -> futures::future::BoxFuture<'_, Result<(), StoreError>> {
+    fn check_schema<'a>(
+        &'a self,
+        _config: &'a snodra_messaging::Config,
+    ) -> futures::future::BoxFuture<'a, Result<(), StoreError>> {
         self.checked
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let missing = self.schema_missing;
