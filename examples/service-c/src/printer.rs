@@ -1,7 +1,7 @@
 //! The edge of service-c towards the fake printer: the HTTP client its idempotent adapters call,
 //! the translator of the printer's topic, and the check of the printer's webhook.
 //!
-//! The adapters (registered in `main.rs` with `idempotent_command`) are command handlers made
+//! The adapters (registered in `main.rs` with `idempotent_command_handler`) are command handlers made
 //! idempotent over `external_calls`, so a command the saga relay sends twice (a crash between
 //! sending and marking it sent) reaches the printer once.
 

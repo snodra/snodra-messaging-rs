@@ -2,13 +2,13 @@
 
 The Rust participant of the examples sandbox. Handles `examples.Shout` and `examples.Reverse`, publishes
 `examples.TextShouted` / `examples.TextReversed` through its outbox, logs `examples.GreetingDelivered`.
-Shares the query `examples.Inventory` with service-b (`shared_query`): it answers with its
+Shares the query `examples.Inventory` with service-b (`shared_query_handler`): it answers with its
 service name, its host name (the container id under Docker), a fixed count of 3 and how many
 Inventory queries it answered. Shares the streaming query `examples.Rows` with service-b too
-(`shared_streaming_query`): it streams the rows `1..=count`, each naming the service
+(`shared_streaming_query_handler`): it streams the rows `1..=count`, each naming the service
 and instance, lazily under the sender's credits; with `failAt > 0` the item for that row is an
 `Err` (`HANDLER_ERROR` "Rows failed at row n") and the stream ends there. Serves the shared
-subscription query `examples.WatchCounter` too (`shared_subscription_query`): an
+subscription query `examples.WatchCounter` too (`shared_subscription_query_handler`): an
 in-memory counter per name; the handler answers the initial result (the current value, 0 for a
 name nobody incremented) and the command `examples.IncrementCounter(name, service)` (c owns it
 alone; service-b increments through its own HTTP endpoint) adds one and pushes a
@@ -23,7 +23,7 @@ Every shouted text is printed as a banner by the sandbox's fake printer,
 through a saga like service-b's postcard saga, with service-c's own types (`src/banner.rs`):
 
 - `examples.Banner` starts on `examples.TextShouted` (the job id is `banner-<text in lower case>`, the association
-  `jobId`), sends `examples.PrintBanner` to service-c's own idempotent adapter (`idempotent_command`, delivered locally
+  `jobId`), sends `examples.PrintBanner` to service-c's own idempotent adapter (`idempotent_command_handler`, delivered locally
   by the saga relay) and gives the printer 30 s. The printer prints the text in lower case and answers by its prefix,
   the way it answers postcards: `webhook-*` posts to service-c's `POST /printer/webhook` (checked with
   `external::webhook::verify`, applied once through `app.ingress()`), `topic-*` produces to the printer's topic for

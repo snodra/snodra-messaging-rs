@@ -190,7 +190,7 @@ async fn every_call_is_timed_by_kind_type_and_final_outcome() {
 }
 
 #[tokio::test]
-async fn send_command_round_trips_reply() {
+async fn a_command_bus_send_round_trips_the_reply() {
     let hub = FakeHub::start().await;
     hub.set_responder(|req| Some(reply_with(&req, r#"{"echoed":"x"}"#)))
         .await;
@@ -212,7 +212,7 @@ async fn send_command_round_trips_reply() {
 }
 
 #[tokio::test]
-async fn send_query_round_trips_reply_with_routing_key() {
+async fn a_query_bus_send_round_trips_the_reply_with_its_routing_key() {
     let hub = FakeHub::start().await;
     hub.set_responder(|req| Some(reply_with(&req, r#"{"n":3}"#)))
         .await;
