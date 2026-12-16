@@ -285,6 +285,18 @@ async fn an_event_nobody_handles_is_accepted_without_a_marker_and_blank_ids_are_
             .unwrap_err();
         assert!(matches!(e, MessagingError::InvalidMessage(_)), "{e:?}");
     }
+    // A source whose first part is a marker family is refused at ingress (B4).
+    for source in ["failed", "failed:saga-1", "ingress:x"] {
+        let e = wh
+            .ingress
+            .accept(source, "k", &Unwanted {}, &HashMap::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, MessagingError::InvalidMessage(m) if m.contains("reserved")),
+            "{source}: {e:?}"
+        );
+    }
 }
 
 // ---- the verifier ------------------------------------------------------------------------------

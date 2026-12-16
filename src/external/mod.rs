@@ -20,7 +20,9 @@ pub use sources::{
 /// `<source>:...` must never look like.
 pub const RESERVED_SOURCE_NAMES: [&str; 4] = ["processor", "saga", "ingress", "failed"];
 
-/// Whether `name` is one of the [`RESERVED_SOURCE_NAMES`].
+/// Whether `name` is one of the [`RESERVED_SOURCE_NAMES`], or its first `:`-separated part is
+/// (`failed:x` starts the failure-notice family).
 pub fn is_reserved_source_name(name: &str) -> bool {
-    RESERVED_SOURCE_NAMES.contains(&name)
+    let first = name.split(':').next().unwrap_or(name);
+    RESERVED_SOURCE_NAMES.contains(&first)
 }

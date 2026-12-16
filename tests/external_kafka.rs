@@ -276,7 +276,15 @@ fn a_properties_entry_for_a_key_the_library_fixes_fails_the_startup_naming_the_s
 /// library's own; a source of one of those names could collide with them.
 #[test]
 fn a_reserved_source_name_fails_the_startup_naming_it() {
-    for name in ["processor", "saga", "ingress", "failed"] {
+    for name in [
+        "processor",
+        "saga",
+        "ingress",
+        "failed",
+        "failed:x",
+        "saga:orders",
+        "processor:a:b",
+    ] {
         let e = validate_source(name).unwrap_err().to_string();
         assert!(
             e.contains(&format!("'{name}'")) && e.contains("reserved"),
@@ -289,6 +297,9 @@ fn a_reserved_source_name_fails_the_startup_naming_it() {
     ));
     assert!(!snodra_messaging::external::is_reserved_source_name(
         "processors"
+    ));
+    assert!(!snodra_messaging::external::is_reserved_source_name(
+        "printer:failed"
     ));
 }
 
