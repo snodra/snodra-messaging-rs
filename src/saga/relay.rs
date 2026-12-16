@@ -395,6 +395,7 @@ impl SagaDispatchRelay {
         let correlation = entry
             .headers
             .get(DISPATCH_CORRELATION_HEADER)
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| entry.id.clone());
         // The version of the event type the saga recorded; an entry stored before it was recorded
@@ -523,6 +524,7 @@ impl SagaDispatchRelay {
         let correlation = entry
             .headers
             .get(DISPATCH_CORRELATION_HEADER)
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| entry.id.clone());
         // The versions recorded with the command, read per header: a stored value that is not a
@@ -759,6 +761,7 @@ impl SagaDispatchRelay {
         let correlation = entry
             .headers
             .get(DISPATCH_CORRELATION_HEADER)
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| entry.id.clone());
         let dedupe = format!("failed:{}", entry.id);

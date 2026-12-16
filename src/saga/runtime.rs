@@ -1118,6 +1118,7 @@ fn context_of(failure: &SagaFailureDocument) -> MessageContext {
         correlation_id: failure
             .headers
             .get("correlationId")
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| failure.event_id.clone()),
         identity: None,

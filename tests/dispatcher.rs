@@ -428,6 +428,22 @@ async fn correlation_defaults_to_request_id() {
     assert_eq!(payload(&reply)["correlation_id"], "req-1");
 }
 
+/// B2: a present but empty correlation id is no correlation id: the request's id stands in.
+#[tokio::test]
+async fn an_empty_correlation_id_is_none() {
+    for empty in ["", "  "] {
+        let reply = dispatcher()
+            .handle(request(
+                RequestKind::Command,
+                "t.Introspect",
+                "{}",
+                &[("correlationId", empty)],
+            ))
+            .await;
+        assert_eq!(payload(&reply)["correlation_id"], "req-1", "{empty:?}");
+    }
+}
+
 #[test]
 #[should_panic(expected = "duplicate handler")]
 fn duplicate_registration_panics() {

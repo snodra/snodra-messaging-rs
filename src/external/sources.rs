@@ -345,7 +345,7 @@ impl ExternalSources {
         let mut hdrs = record.headers.clone();
         let correlation_id = hdrs
             .get(headers::CORRELATION_ID)
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| dedupe_id.clone());
         hdrs.insert(headers::ID.to_string(), dedupe_id.clone());

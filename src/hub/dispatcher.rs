@@ -529,6 +529,7 @@ impl Dispatcher {
             correlation_id: req
                 .headers
                 .get(hub_headers::CORRELATION_ID)
+                .filter(|c| !c.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| req.id.clone()),
             identity,

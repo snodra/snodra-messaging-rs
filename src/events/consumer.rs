@@ -1075,7 +1075,7 @@ pub(crate) fn message_context(
         type_name: type_name.to_string(),
         correlation_id: hdrs
             .get(headers::CORRELATION_ID)
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| id.to_string()),
         identity: None,

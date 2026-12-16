@@ -1970,7 +1970,7 @@ impl Sender {
             current
                 .as_ref()
                 .map(|c| c.correlation_id.clone())
-                .filter(|c| !c.is_empty())
+                .filter(|c| !c.trim().is_empty())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         );
         let authorization = authorization.or_else(|| {

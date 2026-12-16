@@ -34,7 +34,7 @@ pub fn new_outbox_entry<E: Event>(
     hdrs.insert(
         headers::CORRELATION_ID.to_string(),
         ctx.map(|c| c.correlation_id.clone())
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
     );
     hdrs.insert(
