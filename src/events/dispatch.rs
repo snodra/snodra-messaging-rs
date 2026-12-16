@@ -27,6 +27,7 @@ use crate::hub::{EventContext, HandlerRegistry};
 use crate::store::{MessageStore, ProcessedMarker, Tx};
 use crate::time::now_ms;
 use crate::versions::{PAYLOAD_VERSION_HEADER, header_version};
+use tokio_util::sync::CancellationToken;
 
 /// What running an event handler without a store fails with.
 pub(crate) const HANDLER_NEEDS_STORE: &str =
@@ -171,6 +172,10 @@ pub struct RecordDispatch<'a> {
     /// The record is in a replay range: stage 1 runs without the handlers registered
     /// with `disallow_replay`, and stage 2 (the sagas) does not run.
     pub replay: bool,
+    /// Cancels the handler in hand when cancelled (a reset prepare that waited long enough): its
+    /// task is aborted, awaited until it ended, and stage 1 fails with
+    /// [`MessagingError::Cancelled`] (rolled back, no marker); stage 2 does not run.
+    pub abandon: Option<&'a CancellationToken>,
 }
 
 /// How a retried stage 1 ([`LocalEventDispatcher::stage_one_then`]) ended.
@@ -465,7 +470,8 @@ impl LocalEventDispatcher {
             };
         // Stage 1's failure is held until stage 2 ran: the sagas must not miss an event because an
         // ordinary handler failed. A replay never reaches the sagas: they saw the record already.
-        let stage_two = if !record.replay && self.stage.interested(type_name) {
+        let abandoned = record.abandon.is_some_and(CancellationToken::is_cancelled);
+        let stage_two = if !record.replay && !abandoned && self.stage.interested(type_name) {
             Some(self.stage.process(type_name, payload, ctx).await)
         } else {
             None
@@ -534,7 +540,14 @@ impl LocalEventDispatcher {
         }
         let tx = Arc::new(Mutex::new(tx));
         let result = self
-            .run_handlers(type_name, payload, ctx, record.replay, Arc::clone(&tx))
+            .run_handlers(
+                type_name,
+                payload,
+                ctx,
+                record.replay,
+                record.abandon,
+                Arc::clone(&tx),
+            )
             .await;
         let mut guard = tx.lock().await;
         let result = match (result, finish) {
@@ -566,6 +579,7 @@ impl LocalEventDispatcher {
         payload: &[u8],
         ctx: &MessageContext,
         replay: bool,
+        abandon: Option<&CancellationToken>,
         tx: Arc<Mutex<Tx>>,
     ) -> Result<(), MessagingError> {
         // In a replay the handlers that disallow it are left out; the marker is still written, so
@@ -577,9 +591,24 @@ impl LocalEventDispatcher {
                 tx: Arc::clone(&tx),
             };
             let bytes = payload.to_vec();
-            let task =
+            let mut task =
                 tokio::spawn(CURRENT.scope(ctx.clone(), async move { handler(bytes, ectx).await }));
-            match task.await {
+            let joined = match abandon {
+                None => task.await,
+                Some(abandon) => tokio::select! {
+                    joined = &mut task => joined,
+                    _ = abandon.cancelled() => {
+                        // Cancelled at its next await; one that never yields (it ignores its
+                        // cancellation) keeps this waiting, and the prepare refuses at its bound.
+                        task.abort();
+                        let _ = task.await;
+                        return Err(MessagingError::Cancelled(format!(
+                            "the handler of {type_name} was cancelled: the processor is leaving its subscription"
+                        )));
+                    }
+                },
+            };
+            match joined {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return Err(e),
                 Err(join) if join.is_panic() => {
@@ -605,4 +634,5 @@ const LOCAL: RecordDispatch<'static> = RecordDispatch {
     position: None,
     stage_one: true,
     replay: false,
+    abandon: None,
 };

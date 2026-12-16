@@ -292,6 +292,8 @@ pub struct EventConsumer {
     processor_label: Value,
     /// The `type` labels: the types this processor handles, anything else `other`.
     types: TypeLabels,
+    /// Cancels the handler of the record in hand (see [`abandon`](Self::abandon)).
+    abandon: CancellationToken,
 }
 
 /// Whether a record was acknowledged, and how it counts in the status.
@@ -373,7 +375,15 @@ impl EventConsumer {
             control,
             parked: Mutex::new(ParkedKeys::default()),
             pending: Mutex::new(HashMap::new()),
+            abandon: CancellationToken::new(),
         }))
+    }
+
+    /// Cancelled, cancels the handler of the record in hand (after a stop that waited long
+    /// enough): its transaction rolls back, the record is neither acknowledged nor marked
+    /// processed nor a dead letter, and the consumer stops once the handler returned.
+    pub fn abandon(&self) -> CancellationToken {
+        self.abandon.clone()
     }
 
     /// What this processor reports in `InstanceStatus.processors`.
@@ -652,9 +662,15 @@ impl EventConsumer {
                         position: Some(&position),
                         stage_one: true,
                         replay,
+                        abandon: Some(&self.abandon),
                     },
                 )
                 .await;
+            // Cancelled in hand: rolled back, left unacknowledged for the next run.
+            if self.abandon.is_cancelled() {
+                tracing::warn!(processor = %self.name, r#type = %type_name, id = %id, "the handler of the record in hand was cancelled: the record comes again");
+                return Done::Stop;
+            }
             if let Some(took) = stages.stage_one_took {
                 self.metrics
                     .event_handled(self.processor_label.clone(), type_label.clone(), took);

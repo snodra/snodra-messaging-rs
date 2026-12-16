@@ -48,6 +48,11 @@ pub const LEASE_KEEP_MAX: Duration = Duration::from_secs(120);
 /// lock lost) is remembered, twice its lease when that is longer: a prepare of it is then a late
 /// renewal and never takes the lock again. Never longer than a day.
 pub const FINISHED_KEPT: Duration = Duration::from_secs(60);
+/// How long a reset prepare waits, from its arrival, for the consumer to stop: the hub's control
+/// timeout (10 s by default) leaves 2 s for the answer.
+pub const PREPARE_BOUND: Duration = Duration::from_secs(8);
+/// When, from the prepare's arrival, a handler still running is cancelled.
+pub const PREPARE_CANCEL_AFTER: Duration = Duration::from_secs(5);
 
 /// Why a control action was refused. Nothing changed unless the message says what did (an
 /// execute refused after its reset handlers ran).
@@ -96,6 +101,8 @@ fn unsupported(capability: Capability) -> Refusal {
 /// The consumer running now.
 struct Run {
     stop: CancellationToken,
+    /// Cancels the handler of the record in hand.
+    abandon: CancellationToken,
     task: JoinHandle<()>,
 }
 
@@ -297,7 +304,7 @@ impl ProcessorRunner {
         self.set_paused(doc.paused).await;
         match lock {
             Some(operation) => {
-                if self.stop_consumer().await {
+                if self.leave().await {
                     tracing::info!(processor = %name, operation = %operation, "a reset holds the processor's lock: its consumer left its subscription until the reset ends");
                 }
             }
@@ -362,7 +369,11 @@ impl ProcessorRunner {
     /// Starts a consumer unless one runs (one that ended by itself is started again).
     async fn start_consumer(&self) {
         let mut run = self.run.lock().await;
-        if run.as_ref().is_some_and(|r| !r.task.is_finished()) {
+        // One told to stop that did not yet (its handler ignored the cancellation) is waited for.
+        if run
+            .as_ref()
+            .is_some_and(|r| !r.task.is_finished() && !r.stop.is_cancelled())
+        {
             return;
         }
         if let Some(ended) = run.take() {
@@ -388,8 +399,13 @@ impl ProcessorRunner {
             }
         };
         let stop = self.cancel.child_token();
+        let abandon = consumer.abandon();
         let task = consumer.start(stop.clone());
-        *run = Some(Run { stop, task });
+        *run = Some(Run {
+            stop,
+            abandon,
+            task,
+        });
     }
 
     /// Stops the consumer and waits until it left its subscription; false when none ran.
@@ -405,6 +421,56 @@ impl ProcessorRunner {
         };
         self.monitor.stopped();
         stopped
+    }
+
+    /// Stops the consumer for a reset holding the lock; true when one ran. One already told to stop
+    /// whose handler still runs (it ignored its cancellation) is left to end, never waited for
+    /// here: the poll must not hold `serial` for it.
+    async fn leave(&self) -> bool {
+        {
+            let run = self.run.lock().await;
+            if run
+                .as_ref()
+                .is_some_and(|r| r.stop.is_cancelled() && !r.task.is_finished())
+            {
+                return false;
+            }
+        }
+        self.stop_consumer().await
+    }
+
+    /// Stops the consumer by `until`: the record in hand finishes, and a handler still running at
+    /// `cancel_at` is cancelled. False when it still runs at `until` (a handler that ignored its
+    /// cancellation): it is kept, already told to stop, and the next start waits for it.
+    async fn stop_consumer_by(&self, until: Instant, cancel_at: Instant) -> bool {
+        let mut slot = self.run.lock().await;
+        let Some(mut run) = slot.take() else {
+            self.monitor.stopped();
+            return true;
+        };
+        run.stop.cancel();
+        let ended = tokio::select! {
+            _ = &mut run.task => true,
+            _ = tokio::time::sleep_until(cancel_at.min(until).into()) => false,
+        };
+        let ended = ended
+            || {
+                if !run.task.is_finished() {
+                    tracing::warn!(processor = %self.name(), "the handler of the record in hand still runs: cancelling it");
+                    run.abandon.cancel();
+                }
+                tokio::select! {
+                    _ = &mut run.task => true,
+                    _ = tokio::time::sleep_until(until.into()) => false,
+                }
+            };
+        if !ended {
+            tracing::warn!(processor = %self.name(), "the processor did not stop within {}: a handler is still running", duration_text(PREPARE_BOUND));
+            *slot = Some(run);
+            return false;
+        }
+        self.monitor.stopped();
+        true
     }
 
     /// A pause (`by` the control id, or `local`) or a resume: written to the document, then
@@ -469,6 +535,7 @@ impl ProcessorRunner {
         &self,
         operation: &str,
         lease: Duration,
+        arrived: Instant,
     ) -> Result<String, Refusal> {
         // The lease is checked by the control, before a renewal too.
         if operation.is_empty() {
@@ -508,9 +575,25 @@ impl ProcessorRunner {
                     lease,
                 });
                 self.monitor.set_operation(Some(operation));
-                self.stop_consumer().await;
+                // The record in hand finishes (cancelled after PREPARE_CANCEL_AFTER) and the
+                // subscription is left within the bound, or never "prepared".
+                if !self
+                    .stop_consumer_by(arrived + PREPARE_BOUND, arrived + PREPARE_CANCEL_AFTER)
+                    .await
+                {
+                    // The lock stays taken: the reset's finish or its lease running out releases
+                    // it, and the consumer resumes then.
+                    return Err(Refusal::new(
+                        ControlRefusal::Failed,
+                        format!(
+                            "the subscription did not stop within {}: the handler of the record in hand of processor '{}' is still running (it ignored its cancellation); operation {operation} keeps the lock",
+                            duration_text(PREPARE_BOUND),
+                            self.name()
+                        ),
+                    ));
+                }
                 Ok(format!(
-                    "left the subscription {}",
+                    "stopped, left the subscription {}",
                     self.settings.subscription.name
                 ))
             }

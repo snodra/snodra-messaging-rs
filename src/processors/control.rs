@@ -129,7 +129,7 @@ impl ProcessorControl {
         } = request;
         let started = std::time::Instant::now();
         let name = action.as_ref().map(action_name).unwrap_or("none");
-        let answer = self.answer(&control_id, &processor, action).await;
+        let answer = self.answer(&control_id, &processor, action, started).await;
         tracing::info!(control_id = %control_id, processor = %processor, action = name, result = %describe(&answer), elapsed_ms = started.elapsed().as_millis() as u64, "processor control");
         ControlReply {
             control_id,
@@ -137,7 +137,13 @@ impl ProcessorControl {
         }
     }
 
-    async fn answer(&self, control_id: &str, processor: &str, action: Option<Action>) -> Answer {
+    async fn answer(
+        &self,
+        control_id: &str,
+        processor: &str,
+        action: Option<Action>,
+        arrived: std::time::Instant,
+    ) -> Answer {
         let Some(action) = action else {
             return refused(Refusal::new(
                 ControlRefusal::Invalid,
@@ -195,9 +201,11 @@ impl ProcessorControl {
                 }
             }
             Action::ResetPrepare(p) => match runner {
-                Some(runner) => {
-                    ok_or_refused(runner.prepare(&p.operation_id, lease(p.lease_ms)).await)
-                }
+                Some(runner) => ok_or_refused(
+                    runner
+                        .prepare(&p.operation_id, lease(p.lease_ms), arrived)
+                        .await,
+                ),
                 None => unknown(processor),
             },
             Action::ResetExecute(e) => {

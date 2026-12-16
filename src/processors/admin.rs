@@ -237,6 +237,7 @@ impl DeadLetters {
                     position: Some(&position),
                     stage_one: true,
                     replay: letter.replay,
+                    abandon: None,
                 },
                 finish,
             )
