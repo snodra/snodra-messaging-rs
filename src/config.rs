@@ -885,6 +885,36 @@ impl Config {
                 ));
             }
         }
+        if self.sagas_relay_lease <= crate::saga::HEARTBEAT_FLOOR {
+            return invalid(format!(
+                "sagas_relay_lease (SNODRA_SAGAS_RELAY_LEASE_MS) must be longer than the heartbeat floor ({}), was {}: the heartbeat renews it every max(lease / 3, {}), so a shorter lease would lapse before its first renewal",
+                duration_text(crate::saga::HEARTBEAT_FLOOR),
+                duration_text(self.sagas_relay_lease),
+                duration_text(crate::saga::HEARTBEAT_FLOOR)
+            ));
+        }
+        for (retention_name, retention, lease_name, lease) in [
+            (
+                "SNODRA_EXTERNAL_CALLS_RETENTION_MS",
+                self.external_calls_retention,
+                "SNODRA_EXTERNAL_CALLS_LEASE_MS",
+                self.external_calls_lease,
+            ),
+            (
+                "SNODRA_SAGAS_DISPATCH_RETENTION_MS",
+                self.sagas_dispatch_retention,
+                "SNODRA_SAGAS_RELAY_LEASE_MS",
+                self.sagas_relay_lease,
+            ),
+        ] {
+            if retention <= lease {
+                return invalid(format!(
+                    "{retention_name} must be longer than {lease_name}: {} is not longer than {}",
+                    duration_text(retention),
+                    duration_text(lease)
+                ));
+            }
+        }
         if self.sagas_relay_initial_backoff > self.sagas_relay_max_backoff {
             return invalid(format!(
                 "sagas_relay_initial_backoff (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS, {}) must not exceed sagas_relay_max_backoff (SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, {})",
@@ -1950,7 +1980,7 @@ mod tests {
             ("SNODRA_DEADLINES_LEASE_MS", "6000"),
             ("SNODRA_DEADLINES_RETENTION_MS", "7200000"),
             ("SNODRA_EXTERNAL_CALLS_LEASE_MS", "60000"),
-            ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "1000"),
+            ("SNODRA_EXTERNAL_CALLS_RETENTION_MS", "61000"),
         ]);
         assert!(!c.sagas_enabled);
         assert_eq!(c.sagas_max_attempts, 7);
@@ -1969,7 +1999,7 @@ mod tests {
         assert_eq!(deadlines.lease, Duration::from_secs(6));
         assert_eq!(c.deadlines_retention, Duration::from_secs(7200));
         assert_eq!(c.external_call_settings().lease, Duration::from_secs(60));
-        assert_eq!(c.external_calls_retention, Duration::from_secs(1));
+        assert_eq!(c.external_calls_retention, Duration::from_secs(61));
     }
 
     #[test]
@@ -2487,6 +2517,45 @@ mod tests {
         assert_eq!(blank.outbox_lease, Duration::from_secs(120));
         assert_eq!(blank.max_concurrent_handlers, 256);
         assert!(blank.consumer_enabled);
+    }
+
+    /// B3: a lease at or below its heartbeat floor, and a retention not longer than the lease it
+    /// guards, are refused naming the settings.
+    #[test]
+    fn a_lease_at_its_floor_or_a_retention_not_longer_than_its_lease_is_refused() {
+        for lease in ["1", "10"] {
+            let e = try_from(&[("SNODRA_SAGAS_RELAY_LEASE_MS", lease)])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("SNODRA_SAGAS_RELAY_LEASE_MS") && e.contains("heartbeat floor (10ms)"),
+                "{lease}: {e}"
+            );
+        }
+        assert!(try_from(&[("SNODRA_SAGAS_RELAY_LEASE_MS", "11")]).is_ok());
+        let e = try_from(&[
+            ("SNODRA_EXTERNAL_CALLS_LEASE", "2m"),
+            ("SNODRA_EXTERNAL_CALLS_RETENTION", "1m"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("SNODRA_EXTERNAL_CALLS_RETENTION_MS must be longer than SNODRA_EXTERNAL_CALLS_LEASE_MS: 1m is not longer than 2m"),
+            "{e}"
+        );
+        let e = try_from(&[
+            ("SNODRA_SAGAS_RELAY_LEASE", "1h"),
+            ("SNODRA_SAGAS_DISPATCH_RETENTION", "1h"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("SNODRA_SAGAS_DISPATCH_RETENTION_MS must be longer than SNODRA_SAGAS_RELAY_LEASE_MS: 1h is not longer than 1h"),
+            "{e}"
+        );
+        let mut c = code_config();
+        c.external_calls_retention = c.external_calls_lease;
+        assert!(c.validate().is_err(), "in code too");
     }
 
     /// The v0.4.0 value `topic` of the dead-letter mode is refused naming its replacement.

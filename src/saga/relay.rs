@@ -80,7 +80,9 @@ use crate::types::MessageType;
 use crate::versions::{PAYLOAD_VERSION_HEADER, RequestVersions, header_version};
 
 const STOP_JOIN: Duration = Duration::from_secs(15);
-const MIN_RENEW_PERIOD: Duration = Duration::from_millis(10);
+/// The shortest renewal period of a live send's heartbeat (`max(lease / 3, 10ms)`): a lease must
+/// be longer.
+pub const HEARTBEAT_FLOOR: Duration = Duration::from_millis(10);
 
 /// Settings of the [`SagaDispatchRelay`] (`SNODRA_SAGAS_RELAY_*`): how often it polls, how long a
 /// saga's dispatch lease holds, and the transient retry of a command (up to `max_attempts`
@@ -127,8 +129,12 @@ impl RelaySettings {
         if self.poll_interval.is_zero() {
             return invalid("relay poll interval must be positive".into());
         }
-        if self.lease.is_zero() {
-            return invalid("relay lease must be positive".into());
+        if self.lease <= HEARTBEAT_FLOOR {
+            return invalid(format!(
+                "relay lease must be longer than the heartbeat floor ({}), was {}",
+                crate::time::duration_text(HEARTBEAT_FLOOR),
+                crate::time::duration_text(self.lease)
+            ));
         }
         if self.send_timeout.is_zero() {
             return invalid("relay send timeout must be positive".into());
@@ -597,7 +603,7 @@ impl SagaDispatchRelay {
             .send_timeout_for(&entry.type_name, self.settings.send_timeout);
         let send = tokio::time::timeout(bound, send);
         tokio::pin!(send);
-        let period = (self.settings.lease / 3).max(MIN_RENEW_PERIOD);
+        let period = (self.settings.lease / 3).max(HEARTBEAT_FLOOR);
         // Beside the send: a renewal that does not answer holds back neither it nor its bound.
         let beats = async {
             let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);

@@ -38,7 +38,7 @@ pub use raw::{
 
 pub use deadlines::{DeadlineScheduler, DeadlineSettings};
 pub use failures::SagaFailures;
-pub use relay::{RelaySettings, SagaDispatchRelay};
+pub use relay::{HEARTBEAT_FLOOR, RelaySettings, SagaDispatchRelay};
 pub use retry::SagaRetry;
 pub use runtime::SagaRuntime;
 pub use stats::SagaStats;
