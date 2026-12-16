@@ -899,9 +899,14 @@ fn hub_error(request_id: &str, e: &MessagingError) -> proto::Error {
     proto::Error {
         request_id: request_id.to_string(),
         code: code as i32,
-        message: e.to_string(),
+        message: one_line(&e.to_string()),
         details,
     }
+}
+
+/// `message` on one line, as `Error.message` always is: every CR, LF or CRLF one space.
+pub(crate) fn one_line(message: &str) -> String {
+    message.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 /// Writes the `ReplyEnd` of a streaming request to its arrival stream.

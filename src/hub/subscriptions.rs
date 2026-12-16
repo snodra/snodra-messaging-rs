@@ -540,7 +540,7 @@ impl QueryUpdateEmitter {
             MessagingError::RemoteHandler { details, .. } => details.clone(),
             _ => vec![],
         };
-        let message = error.to_string();
+        let message = super::dispatcher::one_line(&error.to_string());
         let ended = self.inner.deliver::<Q>(
             &filter,
             |parts| Outgoing::End {

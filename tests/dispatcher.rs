@@ -45,6 +45,13 @@ impl Query for Count {
 }
 
 #[derive(Serialize, Deserialize, MessageSchema)]
+struct Multiline {}
+message_type!(Multiline, "t.Multiline");
+impl Command for Multiline {
+    type Reply = ();
+}
+
+#[derive(Serialize, Deserialize, MessageSchema)]
 struct Boom {}
 message_type!(Boom, "t.Boom");
 impl Command for Boom {
@@ -104,6 +111,11 @@ fn registry() -> HandlerRegistry {
     });
     r.command_handler::<Boom, _, _>(|_, _| async move {
         Err(MessagingError::Storage("db down".into()))
+    });
+    r.command_handler::<Multiline, _, _>(|_, _| async move {
+        Err(MessagingError::handler_failed(
+            "first line\nsecond\r\nthird\rfourth",
+        ))
     });
     r.command_handler::<Panicky, _, _>(|_, _| async move {
         if true {
@@ -367,6 +379,18 @@ async fn handler_error_maps_to_handler_error_code() {
     assert!(message.contains("db down"));
 }
 
+/// `Error.message` is on one line: every CR, LF or CRLF of a handler's message is one space.
+#[tokio::test]
+async fn a_handler_error_message_is_one_line() {
+    let (code, message) = error_code(
+        &dispatcher()
+            .handle(request(RequestKind::Command, "t.Multiline", "{}", &[]))
+            .await,
+    );
+    assert_eq!(code, ErrorCode::HandlerError);
+    assert_eq!(message, "first line second third fourth");
+}
+
 #[tokio::test]
 async fn handler_propagating_no_handler_is_handler_error() {
     // A nested call's NO_HANDLER must not masquerade as "no handler for t.Nested" at the original caller.
@@ -460,6 +484,7 @@ fn registry_lists_types_sorted() {
         vec![
             "t.Boom",
             "t.Introspect",
+            "t.Multiline",
             "t.Nested",
             "t.Nop",
             "t.Panicky",
