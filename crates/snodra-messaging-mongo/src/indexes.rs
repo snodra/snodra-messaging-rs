@@ -7,7 +7,9 @@ use mongodb::bson::{Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Database, IndexModel};
 use snodra_messaging::Config;
+use snodra_messaging::MessagingError;
 use snodra_messaging::store::StoreError;
+use snodra_messaging::time::duration_text;
 
 use crate::OrStoreError;
 use crate::dead_letters::DEAD_LETTERS_COLLECTION;
@@ -71,6 +73,52 @@ impl Default for MongoIndexSettings {
     }
 }
 
+/// The largest `expireAfterSeconds` MongoDB takes: a 32-bit integer.
+pub const MAX_TTL_SECONDS: u64 = i32::MAX as u64;
+
+impl MongoIndexSettings {
+    /// Each retention becomes a TTL index of whole seconds (rounded down); a retention above
+    /// [`MAX_TTL_SECONDS`] is refused naming its setting, its value and the bound.
+    pub fn validate(&self) -> Result<(), StoreError> {
+        for (variable, retention) in self.retentions() {
+            if retention.as_secs() > MAX_TTL_SECONDS {
+                return Err(StoreError::Failed(MessagingError::InvalidMessage(format!(
+                    "{variable} must be at most {MAX_TTL_SECONDS}s (MongoDB's expireAfterSeconds is a 32-bit integer), was {}",
+                    duration_text(retention)
+                ))));
+            }
+        }
+        Ok(())
+    }
+
+    fn retentions(&self) -> [(&'static str, Duration); 7] {
+        [
+            ("SNODRA_OUTBOX_RETENTION_MS", self.outbox_retention),
+            (
+                "SNODRA_IDEMPOTENCY_RETENTION_MS",
+                self.idempotency_retention,
+            ),
+            (
+                "SNODRA_EXTERNAL_CALLS_RETENTION_MS",
+                self.external_calls_retention,
+            ),
+            (
+                "SNODRA_SAGAS_ENDED_RETENTION_MS",
+                self.sagas_ended_retention,
+            ),
+            (
+                "SNODRA_SAGAS_DISPATCH_RETENTION_MS",
+                self.sagas_dispatch_retention,
+            ),
+            (
+                "SNODRA_SAGAS_FAILED_RETENTION_MS",
+                self.sagas_failed_retention,
+            ),
+            ("SNODRA_DEADLINES_RETENTION_MS", self.deadlines_retention),
+        ]
+    }
+}
+
 fn index(keys: Document, name: &str, configure: impl FnOnce(&mut IndexOptions)) -> IndexModel {
     let mut options = IndexOptions::builder().name(name.to_string()).build();
     configure(&mut options);
@@ -85,6 +133,7 @@ pub(crate) async fn ensure_indexes(
     db: &Database,
     settings: &MongoIndexSettings,
 ) -> Result<(), StoreError> {
+    settings.validate()?;
     let create = |collection: &str, indexes: Vec<IndexModel>| {
         let collection = db.collection::<Document>(collection);
         async move { collection.create_indexes(indexes).await.store() }
@@ -263,6 +312,32 @@ mod tests {
         assert_eq!(
             settings.idempotency_retention,
             Duration::from_secs(2 * 86_400)
+        );
+    }
+    /// MongoDB's `expireAfterSeconds` is a 32-bit integer: a retention above 2^31-1 seconds is
+    /// refused naming the setting, its value and the bound.
+    #[test]
+    fn a_retention_above_the_ttl_bound_is_refused_naming_the_setting() {
+        let mut config = Config::new("orders-service", "static://hub:7000");
+        config.outbox_retention = Duration::from_secs(2_147_483_647);
+        assert!(MongoIndexSettings::from(&config).validate().is_ok());
+        config.outbox_retention = Duration::from_secs(2_147_483_648);
+        let refused = MongoIndexSettings::from(&config).validate().unwrap_err();
+        let message = refused.into_messaging().to_string();
+        assert!(
+            message.contains("SNODRA_OUTBOX_RETENTION_MS") && message.contains("2147483647s"),
+            "{message}"
+        );
+        let mut config = Config::new("orders-service", "static://hub:7000");
+        config.deadlines_retention = Duration::from_secs(u64::from(u32::MAX));
+        let message = MongoIndexSettings::from(&config)
+            .validate()
+            .unwrap_err()
+            .into_messaging()
+            .to_string();
+        assert!(
+            message.contains("SNODRA_DEADLINES_RETENTION_MS"),
+            "{message}"
         );
     }
 }
