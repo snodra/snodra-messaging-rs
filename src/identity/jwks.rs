@@ -133,9 +133,10 @@ impl JwksVerifier {
             } else if cache.fetched_at.is_some() {
                 return Ok(()); // another task loaded the keys while we waited for the lock
             } else {
-                if cache
-                    .last_load
-                    .is_some_and(|t| t.elapsed() < cache.backoff())
+                if cache.failures > 0
+                    && cache
+                        .last_load
+                        .is_some_and(|t| t.elapsed() < cache.backoff())
                 {
                     return Err(unauthenticated("signing keys unavailable"));
                 }
