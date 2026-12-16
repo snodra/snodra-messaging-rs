@@ -248,6 +248,8 @@ pub struct KafkaSubscription {
     _stop: DropGuard,
     /// The fatal error that ended the subscription: every later `next` returns it.
     broken: Option<EventStoreError>,
+    /// The most the commit on close waits (`SNODRA_KAFKA_ADMIN_TIMEOUT_MS`).
+    admin_timeout: Duration,
 }
 
 /// What became of a received record.
@@ -320,6 +322,7 @@ impl KafkaSubscription {
             cancel,
             refresher: Some(refresher),
             broken: None,
+            admin_timeout: timings.admin_timeout,
         })
     }
 
@@ -629,6 +632,7 @@ impl Subscription for KafkaSubscription {
                 shared,
                 cancel,
                 refresher,
+                admin_timeout,
                 ..
             } = *self;
             cancel.cancel();
@@ -636,11 +640,17 @@ impl Subscription for KafkaSubscription {
                 let _ = refresher.await;
             }
             // The commit and the departure from the group block: off the runtime's threads.
-            let _ = tokio::task::spawn_blocking(move || {
+            // The close waits for them at most the admin timeout (librdkafka's synchronous commit
+            // takes no timeout of its own); a commit still running then finishes, and leaves the
+            // group, on its blocking thread.
+            let topic = shared.topic.clone();
+            let work = tokio::task::spawn_blocking(move || {
                 commit_acknowledged(&*consumer, &shared);
                 drop(consumer);
-            })
-            .await;
+            });
+            if tokio::time::timeout(admin_timeout, work).await.is_err() {
+                tracing::warn!(topic = %topic, "the acknowledged offsets were not committed within {}: the next holder of the partitions may read them again", snodra_messaging::time::duration_text(admin_timeout));
+            }
         })
     }
 }
@@ -794,6 +804,27 @@ mod tests {
             },
         );
         sub
+    }
+
+    /// The commit on close waits at most the admin timeout: a broker that never answers does not
+    /// hold the close (it took librdkafka's own commit timeout, 60 s by default).
+    #[tokio::test]
+    async fn the_commit_on_close_waits_at_most_the_admin_timeout() {
+        let timings = Timings {
+            admin_timeout: Duration::from_millis(500),
+            ..Timings::default()
+        };
+        let sub = KafkaSubscription::join("127.0.0.1:1", "g", "t", &HashMap::new(), true, timings)
+            .unwrap();
+        lock(&sub.shared.assigned).insert(0);
+        lock(&sub.shared.acked).insert(0, 4);
+        let started = std::time::Instant::now();
+        Box::new(sub).close().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "closed after {:?}",
+            started.elapsed()
+        );
     }
 
     /// A held partition whose next position is not known yet (nothing read from it): a
