@@ -287,3 +287,97 @@ async fn a_cancelled_handler_that_returns_lets_the_prepare_answer_ok_and_its_rec
     app.shutdown().await;
     hub.shutdown();
 }
+
+/// Another instance's reset seen by the poll (`converge`, holding the processor's serial lock)
+/// while this instance's handler ignores its cancellation: the poll waits for the consumer only
+/// within its bound, so a control request to the processor is still answered; once the handler
+/// returns, and the other reset ends, the processor consumes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_instances_reset_never_holds_the_control_behind_a_handler_ignoring_its_cancellation()
+ {
+    let hub = InProcessHub::start().unwrap();
+    let stores = InMemoryStores::new();
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let _release = Release(Arc::clone(&release));
+    let blocking = Arc::clone(&release);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let app = app(&hub, &stores, Arc::clone(&started), move || {
+        let release = Arc::clone(&blocking);
+        counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            while !release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    })
+    .await;
+    let id = stores.publish(&Slow { n: 1 }, Some("k")).await.unwrap();
+    until("the handler runs", || started.load(Ordering::SeqCst)).await;
+
+    // Another instance takes the lock: this one's next poll (every 5 s) leaves the subscription.
+    let now = snodra_messaging::time::now_ms();
+    let taken = stores
+        .store()
+        .processor_control()
+        .lock(PROCESSOR, "op-elsewhere", now + 60_000, now)
+        .await
+        .unwrap();
+    assert!(
+        matches!(taken, snodra_messaging::store::Locked::Taken),
+        "{taken:?}"
+    );
+    // Past the next poll and the bound of its stop.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+
+    let asked = Instant::now();
+    let paused = tokio::time::timeout(
+        Duration::from_secs(10),
+        hub.control(
+            app.instance_id(),
+            request(Action::Pause(proto::ProcessorPause {})),
+        ),
+    )
+    .await
+    .expect("a control request is answered while the handler still runs")
+    .unwrap();
+    assert!(
+        matches!(paused.result, Some(control_reply::Result::Ok(_))),
+        "{paused:?}"
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "answered within the bound: {:?}",
+        asked.elapsed()
+    );
+    hub.control(
+        app.instance_id(),
+        request(Action::Resume(proto::ProcessorResume {})),
+    )
+    .await
+    .unwrap();
+
+    // The handler returns and the other reset ends: the processor consumes again, the record
+    // (never acknowledged) comes again and is handled.
+    release.store(true, Ordering::SeqCst);
+    assert!(
+        stores
+            .store()
+            .processor_control()
+            .release(PROCESSOR, "op-elsewhere", snodra_messaging::time::now_ms())
+            .await
+            .unwrap()
+    );
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while calls.load(Ordering::SeqCst) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the processor never consumed again"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    until("the record is handled", || stores.processed(&id)).await;
+    app.shutdown().await;
+    hub.shutdown();
+}

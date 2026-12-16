@@ -53,6 +53,12 @@ pub const FINISHED_KEPT: Duration = Duration::from_secs(60);
 pub const PREPARE_BOUND: Duration = Duration::from_secs(8);
 /// When, from the prepare's arrival, a handler still running is cancelled.
 pub const PREPARE_CANCEL_AFTER: Duration = Duration::from_secs(5);
+/// How long any other stop of the consumer under the serial lock (a reset of another instance
+/// seen by the poll) waits for it while holding the processor's serial lock: the prepare's bound, so a
+/// control request queued behind it still gets its answer within the hub's control timeout.
+pub const STOP_BOUND: Duration = PREPARE_BOUND;
+/// How long the shutdown waits for the record in hand (Kotlin's consumer stop timeout).
+pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(30);
 
 /// Why a control action was refused. Nothing changed unless the message says what did (an
 /// execute refused after its reset handlers ran).
@@ -243,7 +249,10 @@ impl ProcessorRunner {
                     _ = tokio::time::sleep(CONTROL_POLL) => {}
                 }
             }
-            me.stop_consumer().await;
+            // The shutdown: the record in hand may finish (Kotlin's stop timeout, never cancelled
+            // before it); a handler still running then is left behind.
+            let until = Instant::now() + SHUTDOWN_BOUND;
+            me.stop_consumer_by(until, until).await;
         })
     }
 
@@ -409,24 +418,21 @@ impl ProcessorRunner {
         });
     }
 
-    /// Stops the consumer and waits until it left its subscription; false when none ran.
+    /// Stops the consumer, waiting for it at most [`STOP_BOUND`] (a handler still running at
+    /// [`PREPARE_CANCEL_AFTER`] is cancelled); true when one ran. One still running at the bound (a
+    /// handler that ignored its cancellation) is kept, already told to stop: nothing here, nor the
+    /// next start, waits for it any longer, and a later poll starts the consumer once it ended.
     async fn stop_consumer(&self) -> bool {
-        let run = self.run.lock().await.take();
-        let stopped = match run {
-            Some(run) => {
-                run.stop.cancel();
-                let _ = run.task.await;
-                true
-            }
-            None => false,
-        };
-        self.monitor.stopped();
-        stopped
+        let ran = self.run.lock().await.is_some();
+        let now = Instant::now();
+        self.stop_consumer_by(now + STOP_BOUND, now + PREPARE_CANCEL_AFTER)
+            .await;
+        ran
     }
 
     /// Stops the consumer for a reset holding the lock; true when one ran. One already told to stop
     /// whose handler still runs (it ignored its cancellation) is left to end, never waited for
-    /// here: the poll must not hold `serial` for it.
+    /// again: the poll must not hold `serial` for it.
     async fn leave(&self) -> bool {
         {
             let run = self.run.lock().await;
@@ -444,6 +450,7 @@ impl ProcessorRunner {
     /// `cancel_at` is cancelled. False when it still runs at `until` (a handler that ignored its
     /// cancellation): it is kept, already told to stop, and the next start waits for it.
     async fn stop_consumer_by(&self, until: Instant, cancel_at: Instant) -> bool {
+        let started = Instant::now();
         let mut slot = self.run.lock().await;
         let Some(mut run) = slot.take() else {
             self.monitor.stopped();
@@ -466,7 +473,7 @@ impl ProcessorRunner {
                 }
             };
         if !ended {
-            tracing::warn!(processor = %self.name(), "the processor did not stop within {}: a handler is still running", duration_text(PREPARE_BOUND));
+            tracing::warn!(processor = %self.name(), "the processor did not stop within {}: a handler is still running", duration_text(until.saturating_duration_since(started)));
             *slot = Some(run);
             return false;
         }
