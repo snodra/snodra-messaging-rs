@@ -162,3 +162,62 @@ async fn jwks_unavailable_is_unauthenticated_not_handler_error() {
         "{err:?}"
     );
 }
+
+/// C2: a JWKS fetch follows no redirect: the keys a redirect points at are never fetched.
+#[tokio::test]
+async fn a_jwks_redirect_is_not_followed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/certs"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", format!("{}/moved", server.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/moved"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(support::JWKS_JSON))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let token = support::token("u-1", &[], support::ISSUER, support::now() + 300);
+    let err = resolver(&server)
+        .resolve(Some(&format!("Bearer {token}")))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MessagingError::Unauthenticated(_)), "{err:?}");
+}
+
+/// C2: a first load that failed is tried again on the reconnect backoff (500 ms doubling up to
+/// 5 s): a token sooner fails without a fetch; one after the wait fetches and is verified.
+#[tokio::test]
+async fn a_failed_first_load_is_tried_again_after_the_backoff() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/certs"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/certs"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(support::JWKS_JSON))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let resolver = resolver(&server);
+    let token = support::token("u-1", &[], support::ISSUER, support::now() + 300);
+    let bearer = format!("Bearer {token}");
+    assert!(
+        resolver.resolve(Some(&bearer)).await.is_err(),
+        "the first load fails"
+    );
+    assert!(
+        resolver.resolve(Some(&bearer)).await.is_err(),
+        "within the backoff: no fetch, still refused"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let id = resolver.resolve(Some(&bearer)).await.unwrap().unwrap();
+    assert!(id.verified);
+}
