@@ -15,8 +15,9 @@
 //! 3. After the body: `SUCCEEDED` with the reply as JSON text (when that write fails the call is
 //!    an unknown outcome, never a failed one); a `RetryableExternal` deletes the record
 //!    (the next call starts afresh, the relay owns the backoff); an `UnknownOutcome` returned by
-//!    the adapter itself leaves the record `UNKNOWN`; any other failure (a panic
-//!    included) is `FAILED` with `{"code","message"}`.
+//!    the adapter itself leaves the record `UNKNOWN`, and so does a panic of the body (it may
+//!    come after the partner acted); any other error the body returns is `FAILED` with
+//!    `{"code","message"}`.
 //!
 //! 4. Ownership: every write after `begin` filters on the key,
 //!    `IN_PROGRESS` and the `owner` token this call wrote (a random id, at the insert or the
@@ -250,10 +251,14 @@ impl ExternalCalls {
                 self.settle_failure(&owned, &e, label).await;
                 return Err(e);
             }
+            // A panic may come after the partner acted: never FAILED, the outcome is unknown.
             Err(_) => {
-                let e = handler_error(label, format!("Handler {label}: handler panicked"));
-                self.settle_failure(&owned, &e, label).await;
-                return Err(e);
+                tracing::error!(key = %key, handler = %label, "the adapter panicked: the call's outcome is unknown");
+                self.mark_unknown(&owned).await;
+                self.metrics.external_call(label, ExternalOutcome::Unknown);
+                return Err(MessagingError::UnknownOutcome(format!(
+                    "The outcome of the call with key '{key}' is unknown: handler {label} panicked after the call may have started"
+                )));
             }
         };
         let reply = codec::encode_reply(&result).and_then(|bytes| {

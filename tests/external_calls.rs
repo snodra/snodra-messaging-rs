@@ -450,6 +450,26 @@ async fn an_adapter_that_reports_an_unknown_outcome_itself_leaves_the_record_unk
     assert_eq!(ex.adapter.bodies(), 1, "never called again automatically");
 }
 
+/// B10: a panic in the adapter may come after the external call started: `UNKNOWN`, never
+/// `FAILED`, and the caller gets the unknown outcome.
+#[tokio::test]
+async fn a_panic_after_the_call_may_have_started_is_an_unknown_outcome() {
+    let ex = Ex::start().await;
+    ex.adapter.behave(|_, _| panic!("the adapter panicked"));
+
+    let first = failure(&ex.print(Some("job-1")).await);
+
+    assert!(is_unknown(&first.2), "{}", first.1);
+    assert_eq!(
+        ex.record("job-1").await.unwrap().status,
+        ExternalCallStatus::Unknown,
+        "not FAILED: the external system may have acted"
+    );
+    let again = failure(&ex.print(Some("job-1")).await);
+    assert!(is_unknown(&again.2), "the redelivery: {}", again.1);
+    assert_eq!(ex.adapter.bodies(), 1, "never called again automatically");
+}
+
 #[tokio::test]
 async fn a_failure_to_write_succeeded_after_the_body_succeeded_is_an_unknown_outcome() {
     let ex = Ex::start().await;
