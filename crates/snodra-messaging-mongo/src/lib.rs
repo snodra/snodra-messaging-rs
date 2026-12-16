@@ -73,9 +73,12 @@ impl MongoStore {
         MongoStore {
             tx: Arc::new(MongoTx { client }),
             outbox: Arc::new(outbox::MongoOutboxStore::new(&db, Arc::clone(&clock))),
-            clock,
             processed: Arc::new(processed::MongoProcessedEventStore::new(&db)),
-            dead_letters: Arc::new(dead_letters::MongoDeadLetterStore::new(&db)),
+            dead_letters: Arc::new(dead_letters::MongoDeadLetterStore::new(
+                &db,
+                Arc::clone(&clock),
+            )),
+            clock,
             control: Arc::new(control::MongoProcessorControlStore::new(&db)),
             external: Arc::new(external::MongoExternalCallStore::new(&db)),
             sagas: Arc::new(sagas::MongoSagaStore::new(&db)),

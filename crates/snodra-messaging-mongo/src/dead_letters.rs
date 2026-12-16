@@ -8,12 +8,14 @@
 //! UTF-8, `payloadBinary` when it is not, neither when it is empty.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, RwLock};
 
 use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use mongodb::bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype};
 use mongodb::{Collection, Database};
 use serde::{Deserialize, Serialize};
+use snodra_messaging::saga::Clock;
 use snodra_messaging::store::{
     DeadLetter, DeadLetterError, DeadLetterReason, DeadLetterStore, DeadLetterSummary, Parked,
     StoreError, Tx,
@@ -209,13 +211,30 @@ struct SummaryDocument {
 
 pub(crate) struct MongoDeadLetterStore {
     letters: Collection<DeadLetterDocument>,
+    /// What "now" is for a letter's expiry: the application's clock.
+    clock: Arc<RwLock<Clock>>,
 }
 
 impl MongoDeadLetterStore {
-    pub(crate) fn new(db: &Database) -> MongoDeadLetterStore {
+    pub(crate) fn new(db: &Database, clock: Arc<RwLock<Clock>>) -> MongoDeadLetterStore {
         MongoDeadLetterStore {
             letters: db.collection(DEAD_LETTERS_COLLECTION),
+            clock,
         }
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.clock
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .now_ms()
+    }
+
+    /// `filter` with the letters whose `expireAt` passed left out: a letter is gone at its
+    /// `expireAt` (inclusive), whenever the TTL monitor gets to it.
+    fn live(&self, mut filter: Document) -> Document {
+        filter.insert("expireAt", doc! { "$gt": date(self.now_ms()) });
+        filter
     }
 
     fn raw(&self) -> Collection<Document> {
@@ -226,7 +245,7 @@ impl MongoDeadLetterStore {
     async fn first(&self, filter: Document) -> Result<Option<String>, StoreError> {
         let found = self
             .raw()
-            .find_one(filter)
+            .find_one(self.live(filter))
             .sort(doc! { "offset": 1, "_id": 1 })
             .projection(doc! { "_id": 1 })
             .await
@@ -245,6 +264,11 @@ fn by_processor(processor: Option<&str>) -> Document {
 impl DeadLetterStore for MongoDeadLetterStore {
     fn park<'a>(&'a self, letter: &'a DeadLetter) -> BoxFuture<'a, Result<Parked, StoreError>> {
         Box::pin(async move {
+            // An expired letter of the same id is gone: its id is free to park again.
+            self.letters
+                .delete_one(doc! { "_id": &letter.id, "expireAt": { "$lte": date(self.now_ms()) } })
+                .await
+                .store()?;
             match self
                 .letters
                 .insert_one(DeadLetterDocument::from_letter(letter))
@@ -298,13 +322,13 @@ impl DeadLetterStore for MongoDeadLetterStore {
                 .letters
                 .distinct(
                     "key",
-                    doc! {
+                    self.live(doc! {
                         "processor": processor,
                         "topic": source,
                         "partition": { "$in": segments },
                         "reason": { "$ne": DeadLetterReason::Invalid.as_str() },
                         "key": { "$exists": true },
-                    },
+                    }),
                 )
                 .await
                 .store()?;
@@ -322,7 +346,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
         Box::pin(async move {
             Ok(self
                 .letters
-                .find_one(doc! { "_id": id })
+                .find_one(self.live(doc! { "_id": id }))
                 .await
                 .store()?
                 .map(DeadLetterDocument::into_letter))
@@ -337,7 +361,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
         Box::pin(async move {
             let mut find = self
                 .letters
-                .find(by_processor(processor))
+                .find(self.live(by_processor(processor)))
                 .sort(doc! { "parkedAt": 1, "_id": 1 });
             if let Some(limit) = limit {
                 find = find.limit(i64::try_from(limit).unwrap_or(i64::MAX));
@@ -358,7 +382,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
             let docs: Vec<SummaryDocument> = self
                 .letters
                 .clone_with_type::<SummaryDocument>()
-                .find(doc! { "processor": processor })
+                .find(self.live(doc! { "processor": processor }))
                 .projection(doc! { "_id": 1, "key": 1, "offset": 1, "reason": 1, "parkedAt": 1 })
                 .sort(doc! { "offset": 1, "_id": 1 })
                 .await
@@ -382,7 +406,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
     fn count<'a>(&'a self, processor: Option<&'a str>) -> BoxFuture<'a, Result<u64, StoreError>> {
         Box::pin(async move {
             self.letters
-                .count_documents(by_processor(processor))
+                .count_documents(self.live(by_processor(processor)))
                 .await
                 .store()
         })
@@ -392,7 +416,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
         Box::pin(async move {
             Ok(self
                 .letters
-                .delete_one(doc! { "_id": id })
+                .delete_one(self.live(doc! { "_id": id }))
                 .await
                 .store()?
                 .deleted_count
@@ -408,7 +432,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
         Box::pin(async move {
             Ok(self
                 .letters
-                .delete_one(doc! { "_id": id })
+                .delete_one(self.live(doc! { "_id": id }))
                 .session(session(tx)?)
                 .await
                 .store()?
@@ -427,7 +451,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
             Ok(self
                 .letters
                 .update_one(
-                    doc! { "_id": id },
+                    self.live(doc! { "_id": id }),
                     doc! {
                         "$inc": { "attempts": 1 },
                         "$set": {
