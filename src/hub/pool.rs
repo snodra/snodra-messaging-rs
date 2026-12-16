@@ -94,6 +94,7 @@ use crate::metrics::{
 use crate::proto::{ClientMessage, InstanceStatus, ProcessorStatus, client_message};
 use crate::retry::random_unit;
 use crate::security::HubTls;
+use crate::time::duration_text;
 
 use super::auth::{AuthKind, AuthStatus};
 use super::connection::{
@@ -773,9 +774,9 @@ impl HubPool {
             if tokio::time::Instant::now() >= deadline {
                 return Err(MessagingError::HubUnavailable(
                     if tried.is_empty() && refused.is_empty() {
-                        format!("no hub connected within {wait:?}")
+                        format!("no hub connected within {}", duration_text(wait))
                     } else {
-                        format!("no hub took the request within {wait:?}")
+                        format!("no hub took the request within {}", duration_text(wait))
                     },
                 ));
             }
@@ -1551,7 +1552,7 @@ impl HubPool {
         }
         while !self.idle(&member.conn, Consumers::Ignore) {
             if tokio::time::Instant::now() >= deadline {
-                tracing::warn!(service = %self.service_name, address = %member.address(), "requests still running after {ROLL_IDLE_LIMIT:?}, closing the hub stream for the certificate rollover anyway");
+                tracing::warn!(service = %self.service_name, address = %member.address(), "requests still running after {}, closing the hub stream for the certificate rollover anyway", duration_text(ROLL_IDLE_LIMIT));
                 break;
             }
             tokio::select! {

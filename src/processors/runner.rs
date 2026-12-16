@@ -34,6 +34,7 @@ use crate::event_store::{
 use crate::events::{ConsumerControl, EventConsumer, LocalEventDispatcher, ProcessorSettings};
 use crate::proto::{self, ControlRefusal};
 use crate::store::{Locked, ProcessedEventStore, ProcessorControlStore};
+use crate::time::duration_text;
 use crate::time::{after, now_ms as now, rfc3339};
 
 /// How often the runner reads its processor's control document.
@@ -574,7 +575,7 @@ impl ProcessorRunner {
                 loop {
                     tokio::time::sleep(LEASE_KEEP.min(lease / 2)).await;
                     if tokio::time::Instant::now() >= until {
-                        tracing::warn!(processor = %name, operation = %op, "the reset runs longer than {} s: its lease is no longer extended", LEASE_KEEP_MAX.as_secs());
+                        tracing::warn!(processor = %name, operation = %op, "the reset runs longer than {}: its lease is no longer extended", duration_text(LEASE_KEEP_MAX));
                         return;
                     }
                     let now = now();
@@ -597,8 +598,8 @@ impl ProcessorRunner {
         let lost = |why: String| Refusal::new(ControlRefusal::Failed, format!("lease lost: {why}"));
         if started.elapsed() >= LEASE_KEEP_MAX {
             return Err(lost(format!(
-                "the reset ran longer than {} s",
-                LEASE_KEEP_MAX.as_secs()
+                "the reset ran longer than {}",
+                duration_text(LEASE_KEEP_MAX)
             )));
         }
         let now = now();

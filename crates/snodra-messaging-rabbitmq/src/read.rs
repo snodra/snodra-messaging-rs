@@ -143,7 +143,8 @@ pub(crate) fn bounds_of(stream: &str, first: Seen, last: Seen) -> Result<Bounds,
             })
         }
         _ => Err(failed(format!(
-            "the bounds of {stream} were not read: one read answered, the other did not within {QUIET:?}"
+            "the bounds of {stream} were not read: one read answered, the other did not within {}",
+            snodra_messaging::time::duration_text(QUIET)
         ))),
     }
 }

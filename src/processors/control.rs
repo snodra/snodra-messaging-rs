@@ -35,8 +35,7 @@ pub const MAX_LIST_LIMIT: u32 = 100;
 /// lapse before anything happened and have the executor extend it against the store in a spin.
 pub const MIN_RESET_LEASE_MS: i64 = 1000;
 /// The refusal of a prepare without an operation id or with a lease under [`MIN_RESET_LEASE_MS`].
-pub(crate) const BAD_PREPARE: &str =
-    "a prepare needs an operation id and a lease of at least 1000 ms";
+pub(crate) const BAD_PREPARE: &str = "a prepare needs an operation id and a lease of at least 1s";
 
 /// See the module docs. Cheap to clone.
 #[derive(Clone)]
@@ -478,7 +477,7 @@ mod tests {
         for lease_ms in [-1, 0, 1, 999] {
             let (code, message) = refusal(control.handle(prepare(lease_ms)).await);
             assert_eq!(code, ControlRefusal::Invalid, "lease {lease_ms} ms");
-            assert!(message.contains("at least 1000 ms"), "{message}");
+            assert!(message.contains("at least 1s"), "{message}");
         }
         // A second is a lease: what comes next is about the processor, not the lease.
         let (code, _) = refusal(control.handle(prepare(1000)).await);

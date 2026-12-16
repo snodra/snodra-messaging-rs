@@ -61,6 +61,7 @@ use crate::saga::{
     SagaType, stats::SAMPLE_INTERVAL, validate_registrations,
 };
 use crate::store::MessageStore;
+use crate::time::duration_text;
 use crate::types::{Command, Event, MessageType, Query, StreamingQuery, SubscriptionQuery};
 
 /// How long a shutdown waits for the subscriptions' `ReplyEnd`s to be written.
@@ -417,8 +418,8 @@ impl SnodraMessaging {
             .is_err()
         {
             tracing::warn!(
-                "handlers still running after {} s, closing the hub stream anyway",
-                HANDLER_DRAIN_TIMEOUT.as_secs()
+                "handlers still running after {}, closing the hub stream anyway",
+                duration_text(HANDLER_DRAIN_TIMEOUT)
             );
         }
         if tokio::time::timeout(SUBSCRIPTION_END_TIMEOUT, ends)
@@ -438,7 +439,7 @@ impl SnodraMessaging {
                 .await
                 .is_err()
             {
-                tracing::warn!("background task did not stop in 5 s");
+                tracing::warn!("background task did not stop in 5s");
             }
         }
     }
@@ -450,7 +451,10 @@ async fn stop_saga_tasks(tasks: Vec<JoinHandle<()>>, bound: Duration) {
         .await
         .is_err()
     {
-        tracing::warn!("the saga tasks did not all stop in {} s", bound.as_secs());
+        tracing::warn!(
+            "the saga tasks did not all stop in {}",
+            duration_text(bound)
+        );
     }
 }
 

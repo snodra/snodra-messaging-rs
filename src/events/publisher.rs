@@ -31,6 +31,7 @@ use crate::event_store::{EventStore, EventStoreError, OutgoingEvent, headers};
 use crate::metrics::{Metrics, OUTBOX_OLDEST_AGE, OUTBOX_PENDING};
 use crate::saga::Clock;
 use crate::store::{OutboxEntry, OutboxStore};
+use crate::time::duration_text;
 use crate::time::{after, now_ms, rfc3339};
 
 /// The most one publish takes (45 s): one still unanswered then counts as failed. The outbox
@@ -147,9 +148,9 @@ impl OutboxPublisher {
     ) -> Result<Arc<OutboxPublisher>, MessagingError> {
         if settings.lease <= OUTBOX_SEND_TIMEOUT {
             return Err(MessagingError::InvalidMessage(format!(
-                "the outbox lease ({:?}) must be longer than a send ({} s)",
-                settings.lease,
-                OUTBOX_SEND_TIMEOUT.as_secs()
+                "the outbox lease ({}) must be longer than a send ({})",
+                duration_text(settings.lease),
+                duration_text(OUTBOX_SEND_TIMEOUT)
             )));
         }
         let backlog = Arc::new(Backlog::default());
@@ -293,8 +294,8 @@ impl OutboxPublisher {
         match tokio::time::timeout(OUTBOX_SEND_TIMEOUT, self.events.publish(&event)).await {
             Ok(sent) => sent,
             Err(_) => Err(EventStoreError::Failed(format!(
-                "no answer within {} s",
-                OUTBOX_SEND_TIMEOUT.as_secs()
+                "no answer within {}",
+                duration_text(OUTBOX_SEND_TIMEOUT)
             ))),
         }
     }

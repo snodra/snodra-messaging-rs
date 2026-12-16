@@ -1441,7 +1441,7 @@ pub async fn tail_streams_new_events(kit: &EventStoreKit<'_>) {
     let mut parts = Parts::default();
     let started = Instant::now();
     parts
-        .until(&mut short, "the end of a tail of 1 s", |p| p.end.is_some())
+        .until(&mut short, "the end of a tail of 1s", |p| p.end.is_some())
         .await;
     assert_eq!(parts.end, Some(EndReason::MaxDuration));
     assert!(

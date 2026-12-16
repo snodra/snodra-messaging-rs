@@ -52,6 +52,7 @@ use crate::proto::{
 };
 use crate::retry::{self, RetryPolicy};
 use crate::saga::{RawOutcome, classify_failure};
+use crate::time::duration_text;
 use crate::types::{Command, Query, StreamingQuery, SubscriptionQuery};
 use crate::versions::{RequestVersions, is_reserved_version_header};
 
@@ -505,7 +506,8 @@ fn next_hop(
     let (deadline, wait) = call_deadline(started, chosen);
     if tokio::time::Instant::now() >= deadline {
         return Err(MessagingError::HubUnavailable(format!(
-            "'{type_name}' not written: no hub took it within {wait:?}"
+            "'{type_name}' not written: no hub took it within {}",
+            duration_text(wait)
         )));
     }
     Ok(())
@@ -1420,7 +1422,7 @@ impl Sender {
                     return Err(error);
                 }
             };
-            tracing::debug!(r#type = type_name, attempt = n, retry_in = ?wait, "retrying: {error}");
+            tracing::debug!(r#type = type_name, attempt = n, retry_in = %duration_text(wait), "retrying: {error}");
             tokio::time::sleep(wait).await;
             n += 1;
         }

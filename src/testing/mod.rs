@@ -169,8 +169,9 @@ impl InMemoryStores {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(MessagingError::Timeout(format!(
-                    "{count} {} published within {within:?}: {} so far",
+                    "{count} {} published within {}: {} so far",
                     E::TYPE,
+                    crate::time::duration_text(within),
                     found.len()
                 )));
             }
@@ -209,7 +210,8 @@ impl InMemoryStores {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(MessagingError::Timeout(format!(
-                    "{count} dead letters within {within:?}: {} so far",
+                    "{count} dead letters within {}: {} so far",
+                    crate::time::duration_text(within),
                     found.len()
                 )));
             }

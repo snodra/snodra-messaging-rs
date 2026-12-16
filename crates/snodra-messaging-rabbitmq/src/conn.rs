@@ -233,8 +233,8 @@ impl Conn {
             Ok(answer) => answer,
             Err(_) => {
                 self.routes.close(&format!(
-                    "the connection gave no answer within {:?}",
-                    self.request_timeout
+                    "the connection gave no answer within {}",
+                    snodra_messaging::time::duration_text(self.request_timeout)
                 ));
                 Err(ClientError::ConnectionClosed)
             }
@@ -364,7 +364,8 @@ impl Conn {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(failed(format!(
-                    "the offset {offset} of {reference} on {stream} was not stored within {within:?}"
+                    "the offset {offset} of {reference} on {stream} was not stored within {}",
+                    snodra_messaging::time::duration_text(within)
                 )));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -432,7 +433,8 @@ impl Broker {
             Ok(Ok(conn)) => Ok(conn),
             Ok(Err(e)) => Err(failed(format!("cannot connect to {host}:{port}: {e}"))),
             Err(_) => Err(failed(format!(
-                "cannot connect to {host}:{port} within {CONNECT_TIMEOUT:?}"
+                "cannot connect to {host}:{port} within {}",
+                snodra_messaging::time::duration_text(CONNECT_TIMEOUT)
             ))),
         }
     }

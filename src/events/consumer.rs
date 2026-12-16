@@ -47,6 +47,7 @@ use crate::store::dead_letters::cut_chars;
 use crate::store::{
     DeadLetterError, DeadLetterReason, DeadLetterStore, MAX_ERROR_MESSAGE_CHARS, Parked,
 };
+use crate::time::duration_text;
 use crate::time::now_ms;
 use crate::versions::header_version;
 
@@ -862,8 +863,8 @@ impl EventConsumer {
                 {
                     Ok(published) => published,
                     Err(_) => Err(EventStoreError::Failed(format!(
-                        "no answer within {} s",
-                        DEAD_LETTER_PUBLISH_TIMEOUT.as_secs()
+                        "no answer within {}",
+                        duration_text(DEAD_LETTER_PUBLISH_TIMEOUT)
                     ))),
                 };
                 match published {
@@ -966,7 +967,7 @@ impl Resubscribing for EventConsumer {
         // Its segments are gone with it: STARTING until the next one's assignment.
         let assigned = self.monitor.assigned_segments();
         self.monitor.revoked(&assigned);
-        tracing::warn!(processor = %self.name, subscription = %self.subscription.name, "the subscription failed, subscribing again in {backoff:?}: {failure}");
+        tracing::warn!(processor = %self.name, subscription = %self.subscription.name, "the subscription failed, subscribing again in {}: {failure}", duration_text(backoff));
         self.monitor.error(&format!("subscription: {failure}"));
     }
 }
@@ -1565,10 +1566,7 @@ mod tests {
             "{waited:?}"
         );
         assert!(
-            monitor
-                .status()
-                .last_error
-                .contains("no answer within 30 s"),
+            monitor.status().last_error.contains("no answer within 30s"),
             "{}",
             monitor.status().last_error
         );

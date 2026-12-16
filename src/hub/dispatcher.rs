@@ -23,6 +23,7 @@ use crate::identity::{Guard, Identity, IdentityResolver};
 use crate::proto::{
     self, ClientMessage, ErrorCode, Reply, RequestKind, RequestMode, client_message, reply,
 };
+use crate::time::duration_text;
 
 use super::connection::{ReplyTo, StreamId};
 use super::registry::SubscriptionHandler;
@@ -765,11 +766,14 @@ impl Dispatcher {
                         Ok(Some(more)) => credit = credit.saturating_add(more),
                         Ok(None) => return,
                         Err(_) => {
-                            tracing::debug!(request = %request_id, "stream ended: no credit within {credit_timeout:?}");
+                            tracing::debug!(request = %request_id, "stream ended: no credit within {}", duration_text(credit_timeout));
                             let error = proto::Error {
                                 request_id: request_id.clone(),
                                 code: ErrorCode::Timeout as i32,
-                                message: format!("no credit within {credit_timeout:?}"),
+                                message: format!(
+                                    "no credit within {}",
+                                    duration_text(credit_timeout)
+                                ),
                                 details: vec![],
                             };
                             send_end(&reply_to, &request_id, Some(error)).await;

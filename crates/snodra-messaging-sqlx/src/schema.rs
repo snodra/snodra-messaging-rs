@@ -229,8 +229,8 @@ pub(crate) async fn apply(pool: &Pool, dialect: Dialect) -> Result<(), StoreErro
     };
     let timed_out = || {
         storage(format!(
-            "Timed out after {} s waiting for another instance to apply the Snodra message store schema",
-            LOCK_WAIT.as_secs()
+            "Timed out after {} waiting for another instance to apply the Snodra message store schema",
+            snodra_messaging::time::duration_text(LOCK_WAIT)
         ))
     };
     match pool {

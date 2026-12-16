@@ -37,6 +37,7 @@ use crate::context::MessageContext;
 use crate::error::MessagingError;
 use crate::event_store::{Delivery, EventStoreError, Subscription, SubscriptionEvent, headers};
 use crate::events::{Ended, LocalEventDispatcher, Resubscribing, keep_subscribed};
+use crate::time::duration_text;
 use crate::types::Event;
 
 /// One record of a partner source, as a translator reads it.
@@ -173,7 +174,7 @@ impl Resubscribing for SourceReader<'_> {
     }
 
     fn failed(&self, failure: &EventStoreError, backoff: Duration) {
-        tracing::warn!(source = %self.source.name, subscription = %self.source.provider.subscription(), "the external source's subscription failed, subscribing again in {backoff:?}: {failure}");
+        tracing::warn!(source = %self.source.name, subscription = %self.source.provider.subscription(), "the external source's subscription failed, subscribing again in {}: {failure}", duration_text(backoff));
     }
 }
 

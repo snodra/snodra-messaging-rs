@@ -74,6 +74,7 @@ use crate::events::{EventBus, LocalEventDispatcher, dispatch::Outcome};
 use crate::hub::SendOptions;
 use crate::retry::RetryPolicy;
 use crate::store::TxProvider;
+use crate::time::duration_text;
 use crate::time::{after, rfc3339};
 use crate::types::MessageType;
 use crate::versions::{PAYLOAD_VERSION_HEADER, RequestVersions, header_version};
@@ -611,8 +612,8 @@ impl SagaDispatchRelay {
                     panic_message(&*panic)
                 )),
                 Err(_) => RawOutcome::Transient(format!(
-                    "no answer within {} ms: the call was abandoned and cancelled",
-                    bound.as_millis()
+                    "no answer within {}: the call was abandoned and cancelled",
+                    duration_text(bound)
                 )),
             },
             never = beats => never,
@@ -934,8 +935,8 @@ impl SagaDispatchRelay {
                 .is_err()
             {
                 tracing::warn!(
-                    "Saga dispatch sends are still running {} s after stop; abandoning them (their leases expire)",
-                    STOP_JOIN.as_secs()
+                    "Saga dispatch sends are still running {} after stop; abandoning them (their leases expire)",
+                    duration_text(STOP_JOIN)
                 );
                 for flight in this.in_flight.lock().expect("in-flight lock").values() {
                     if let Some(abort) = &flight.abort {

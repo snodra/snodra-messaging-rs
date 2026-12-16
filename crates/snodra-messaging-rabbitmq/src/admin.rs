@@ -77,8 +77,9 @@ impl RabbitAdmin {
                 .await
                 .unwrap_or_else(|_| {
                     Err(EventStoreError::Failed(format!(
-                        "rabbitmq: the reset of {} took over {CALL_BUDGET:?}",
-                        self.spec.name
+                        "rabbitmq: the reset of {} took over {}",
+                        self.spec.name,
+                        snodra_messaging::time::duration_text(CALL_BUDGET)
                     )))
                 });
             nodes.close().await;

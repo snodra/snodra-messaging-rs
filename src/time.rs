@@ -29,9 +29,45 @@ pub fn rfc3339(at_ms: i64) -> String {
         .unwrap_or_else(|| at_ms.to_string())
 }
 
+/// `d` as an integer and the largest unit among `ms`, `s`, `m`, `h` and `d` that holds it
+/// exactly, with no space (`300ms`, `5s`, `2m`, `90s`, `1d`): how every error and log text writes
+/// a duration. Below a millisecond it is truncated (`0ms`).
+pub fn duration_text(d: Duration) -> String {
+    let ms = d.as_millis();
+    for (unit, size) in [
+        ("d", 86_400_000u128),
+        ("h", 3_600_000),
+        ("m", 60_000),
+        ("s", 1_000),
+    ] {
+        if ms != 0 && ms.is_multiple_of(size) {
+            return format!("{}{unit}", ms / size);
+        }
+    }
+    format!("{ms}ms")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_in_texts_use_the_largest_exact_unit() {
+        for (d, text) in [
+            (Duration::ZERO, "0ms"),
+            (Duration::from_micros(400), "0ms"),
+            (Duration::from_millis(300), "300ms"),
+            (Duration::from_millis(1500), "1500ms"),
+            (Duration::from_secs(5), "5s"),
+            (Duration::from_secs(90), "90s"),
+            (Duration::from_secs(120), "2m"),
+            (Duration::from_secs(3600), "1h"),
+            (Duration::from_secs(86_400), "1d"),
+            (Duration::from_secs(10 * 60), "10m"),
+        ] {
+            assert_eq!(duration_text(d), text, "{d:?}");
+        }
+    }
 
     #[test]
     fn conversions() {

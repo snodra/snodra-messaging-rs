@@ -192,12 +192,12 @@ impl BrowseSettings {
             (
                 "timeout",
                 self.timeout > MAX_TIMEOUT_SETTING,
-                format!("{MAX_TIMEOUT_SETTING:?}"),
+                crate::time::duration_text(MAX_TIMEOUT_SETTING),
             ),
             (
                 "tail_duration",
                 self.tail_duration > MAX_TAIL_DURATION_SETTING,
-                format!("{MAX_TAIL_DURATION_SETTING:?}"),
+                crate::time::duration_text(MAX_TAIL_DURATION_SETTING),
             ),
             (
                 "tail_buffer",
@@ -225,7 +225,7 @@ impl BrowseSettings {
             }
         }
         if self.tail_duration < MIN_TAIL_DURATION_SETTING {
-            return Err("the browser's tail_duration is at least 1 s".into());
+            return Err("the browser's tail_duration is at least 1s".into());
         }
         Ok(())
     }

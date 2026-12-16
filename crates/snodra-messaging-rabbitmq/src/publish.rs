@@ -100,8 +100,9 @@ impl Publisher {
                 conn.abandon("no confirm in time");
                 state.nodes.prune();
                 Err(failed(format!(
-                    "the broker did not confirm an event to {} within {:?}: the connection is replaced",
-                    event.source, self.confirm_timeout
+                    "the broker did not confirm an event to {} within {}: the connection is replaced",
+                    event.source,
+                    snodra_messaging::time::duration_text(self.confirm_timeout)
                 )))
             }
         }

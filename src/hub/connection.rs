@@ -76,6 +76,7 @@ use crate::proto::{
 };
 use crate::retry::{jittered, random_unit};
 use crate::security::{HubTls, SecretString};
+use crate::time::duration_text;
 
 use super::auth::{
     AccessToken, AuthKind, AuthStatus, CertificateStatus, TokenProvider, TokenStats,
@@ -1308,9 +1309,9 @@ impl HubConnection {
                 );
                 let wait = jittered(backoff, max, random_unit());
                 if logged_token_error.as_deref() == Some(status.message()) {
-                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = ?wait, "could not get an access token for the hub");
+                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = %duration_text(wait), "could not get an access token for the hub");
                 } else {
-                    tracing::error!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = ?wait, "could not get an access token for the hub; no stream opened");
+                    tracing::error!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = %duration_text(wait), "could not get an access token for the hub; no stream opened");
                     logged_token_error = Some(status.message().to_string());
                 }
                 backoff = (backoff * 2).min(max);
@@ -1326,7 +1327,7 @@ impl HubConnection {
                 // fails the next attempt at the pair check, which is logged as such). Any other
                 // UNAUTHENTICATED close is a refusal.
                 let wait = jittered(self.settings.backoff_min, max, random_unit());
-                tracing::info!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = ?wait, "the hub ended the certificate session; reconnecting with the certificate in the files");
+                tracing::info!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = status.message(), retry_in = %duration_text(wait), "the hub ended the certificate session; reconnecting with the certificate in the files");
                 wait
             } else if is_rejection(status.code()) {
                 let description = Some(status.message())
@@ -1347,9 +1348,9 @@ impl HubConnection {
                 let wait = jittered(max, max, random_unit());
                 let key = (status.code(), status.message().to_string());
                 if logged_rejection.as_ref() == Some(&key) {
-                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, code = ?status.code(), reason = status.message(), retry_in = ?wait, "hub rejected the registration");
+                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, code = ?status.code(), reason = status.message(), retry_in = %duration_text(wait), "hub rejected the registration");
                 } else {
-                    tracing::error!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, code = ?status.code(), reason = status.message(), retry_in = ?wait, "hub rejected the registration");
+                    tracing::error!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, code = ?status.code(), reason = status.message(), retry_in = %duration_text(wait), "hub rejected the registration");
                     logged_rejection = Some(key);
                 }
                 wait
@@ -1365,9 +1366,9 @@ impl HubConnection {
                     failures == 1
                 };
                 if loud {
-                    tracing::warn!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = %describe(&status), retry_in = ?wait, "hub stream closed; reconnecting");
+                    tracing::warn!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = %describe(&status), retry_in = %duration_text(wait), "hub stream closed; reconnecting");
                 } else {
-                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = %describe(&status), retry_in = ?wait, "hub stream closed; reconnecting");
+                    tracing::debug!(service = %self.service_name, instance = %self.instance_id, address = %self.settings.address, reason = %describe(&status), retry_in = %duration_text(wait), "hub stream closed; reconnecting");
                 }
                 backoff = (backoff * 2).min(max);
                 wait

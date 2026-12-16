@@ -10,6 +10,7 @@ use crate::error::MessagingError;
 use crate::hub::HubTargets;
 use crate::retry::RetryPolicy;
 use crate::security::{HubOAuth2, HubTls, SecretString};
+use crate::time::duration_text;
 
 /// `Config.hub_stream_credit_timeout` when nothing sets it: the hub's default maximum stream
 /// duration (`SNODRA_SERVER_MAX_STREAM_DURATION`, 10 minutes), after which the hub ends any stream
@@ -651,32 +652,33 @@ impl Config {
         HubTargets::parse(&self.hub_address)?;
         if self.reconnect_backoff_max.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must be at least 1 ms"
+                "reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must be at least 1ms"
                     .into(),
             ));
         }
         if self.reconnect_backoff_min.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS) must be at least 1 ms (0 doubles to 0 forever)"
+                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS) must be at least 1ms (0 doubles to 0 forever)"
                     .into(),
             ));
         }
         if self.reconnect_backoff_min > self.reconnect_backoff_max {
             return Err(MessagingError::InvalidMessage(format!(
-                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS, {:?}) must not exceed reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS, {:?})",
-                self.reconnect_backoff_min, self.reconnect_backoff_max
+                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS, {}) must not exceed reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS, {})",
+                duration_text(self.reconnect_backoff_min),
+                duration_text(self.reconnect_backoff_max)
             )));
         }
         if self.outbox_lease <= crate::events::OUTBOX_SEND_TIMEOUT {
             return Err(MessagingError::InvalidMessage(format!(
-                "outbox_lease (SNODRA_OUTBOX_LEASE_MS, {:?}) must be longer than a send ({} s)",
-                self.outbox_lease,
-                crate::events::OUTBOX_SEND_TIMEOUT.as_secs()
+                "outbox_lease (SNODRA_OUTBOX_LEASE_MS, {}) must be longer than a send ({})",
+                duration_text(self.outbox_lease),
+                duration_text(crate::events::OUTBOX_SEND_TIMEOUT)
             )));
         }
         if self.hub_status_interval.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "hub_status_interval (SNODRA_SERVER_STATUS_INTERVAL_MS) must be at least 1 ms"
+                "hub_status_interval (SNODRA_SERVER_STATUS_INTERVAL_MS) must be at least 1ms"
                     .into(),
             ));
         }
@@ -696,7 +698,7 @@ impl Config {
         }
         if self.hub_stream_credit_timeout.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "hub_stream_credit_timeout (SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS) must be at least 1 ms"
+                "hub_stream_credit_timeout (SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS) must be at least 1ms"
                     .into(),
             ));
         }
@@ -722,7 +724,7 @@ impl Config {
         self.validate_sagas()?;
         if self.dead_letter_retention < Duration::from_secs(1) {
             return Err(MessagingError::InvalidMessage(
-                "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1 s"
+                "dead_letter_retention (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS) must be at least 1s"
                     .into(),
             ));
         }
@@ -740,7 +742,7 @@ impl Config {
         ] {
             if value < Duration::from_secs(1) {
                 return Err(MessagingError::InvalidMessage(format!(
-                    "{field} ({env}) must be at least 1000 ms (a TTL index counts in seconds)"
+                    "{field} ({env}) must be at least 1s (a TTL index counts in seconds)"
                 )));
             }
         }
@@ -847,7 +849,7 @@ impl Config {
             ),
         ] {
             if value.is_zero() {
-                return invalid(format!("{field} ({env}) must be at least 1 ms"));
+                return invalid(format!("{field} ({env}) must be at least 1ms"));
             }
         }
         for (field, env, value) in [
@@ -879,14 +881,15 @@ impl Config {
         ] {
             if value < Duration::from_secs(1) {
                 return invalid(format!(
-                    "{field} ({env}) must be at least 1000 ms (a TTL index counts in seconds)"
+                    "{field} ({env}) must be at least 1s (a TTL index counts in seconds)"
                 ));
             }
         }
         if self.sagas_relay_initial_backoff > self.sagas_relay_max_backoff {
             return invalid(format!(
-                "sagas_relay_initial_backoff (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS, {:?}) must not exceed sagas_relay_max_backoff (SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, {:?})",
-                self.sagas_relay_initial_backoff, self.sagas_relay_max_backoff
+                "sagas_relay_initial_backoff (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS, {}) must not exceed sagas_relay_max_backoff (SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, {})",
+                duration_text(self.sagas_relay_initial_backoff),
+                duration_text(self.sagas_relay_max_backoff)
             ));
         }
         self.check_routing()?;
@@ -1304,6 +1307,16 @@ mod tests {
                 "min={min} max={max}: {result:?}"
             );
         }
+        // B14: the durations as an integer and their largest exact unit.
+        let e = Config {
+            reconnect_backoff_min: Duration::from_secs(120),
+            reconnect_backoff_max: Duration::from_millis(1500),
+            ..code_config()
+        }
+        .validate()
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("2m)") && e.contains("1500ms)"), "{e}");
         for (min, max) in [
             (Duration::from_millis(500), Duration::ZERO),
             (Duration::from_secs(6), Duration::from_secs(5)),
@@ -2133,7 +2146,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(
-                e.contains("SNODRA_OUTBOX_LEASE_MS") && e.contains("45 s"),
+                e.contains("SNODRA_OUTBOX_LEASE_MS") && e.contains("a send (45s)"),
                 "{value}: {e}"
             );
         }
