@@ -863,12 +863,12 @@ async fn two_targets_of_one_replacing_hub_settle_without_ping_pong() {
     c.shutdown().await;
 }
 
-/// A hub whose ack carries an empty `RegisterAck.hub_id` is known by its target as `host:port`
+/// A hub whose ack carries an empty `RegisterAck.hub_id` is known by its target as `host:port`:
 /// two such hubs are two hubs, not duplicates.
 #[tokio::test]
 async fn a_hub_without_an_id_is_known_by_its_bare_target() {
     let (a, b) = (answering("").await, answering("").await);
-    let c = client(settings(format!("{},http://{}", a.address(), b.addr))).await;
+    let c = client(settings(format!("{},{}", a.address(), b.addr))).await;
     let ids = [a.addr.to_string(), b.addr.to_string()];
     eventually("three hubs", async || c.pool.hub_ids() == ids).await;
     let by_conn: Vec<Option<String>> = c.pool.connections().iter().map(|c| c.hub_id()).collect();
