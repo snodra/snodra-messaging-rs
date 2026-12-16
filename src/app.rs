@@ -42,6 +42,7 @@ use crate::external::{
     ExternalCalls, ExternalCallsHandle, ExternalEventIngress, ExternalRecord,
     ExternalSourceProvider, ExternalSources, IdempotencyKey, TranslatedEvent,
 };
+pub use crate::hub::{CommandBus, QueryBus};
 use crate::hub::{
     Dispatcher, EventContext, HandlerRegistry, HubPool, HubSettings, Inbound, QueryUpdateEmitter,
     Sender, SenderSettings, TokenProvider,
@@ -99,7 +100,7 @@ pub struct SnodraMessagingBuilder {
     metrics: Metrics,
     /// The named event processors' handlers, by processor name.
     processors: std::collections::BTreeMap<String, HandlerRegistry>,
-    /// Invalid processor names given to `event_in`, returned by `start()`.
+    /// Invalid processor names given as a processing group, returned by `start()`.
     processor_errors: Vec<MessagingError>,
     /// The reset handlers, by processor name, in registration order.
     reset_handlers: Vec<(String, ResetHandler)>,
@@ -108,6 +109,8 @@ pub struct SnodraMessagingBuilder {
 pub struct SnodraMessaging {
     hubs: Arc<HubPool>,
     sender: Arc<Sender>,
+    commands: CommandBus,
+    queries: QueryBus,
     dispatcher: Arc<Dispatcher>,
     emitter: QueryUpdateEmitter,
     events: EventBus,
@@ -230,19 +233,20 @@ impl SnodraMessaging {
         self.monitors.iter().map(|m| m.status()).collect()
     }
 
-    /// Sends commands over the hub.
-    pub fn commands(&self) -> &Sender {
-        &self.sender
+    /// The command bus: [`CommandBus::send`]. Clone it to keep it beyond a borrow of the app.
+    pub fn commands(&self) -> &CommandBus {
+        &self.commands
     }
 
-    /// Sends queries over the hub.
-    pub fn queries(&self) -> &Sender {
-        &self.sender
+    /// The query bus: [`QueryBus::send`], `scatter_gather`, `scatter_gather_stream`, `stream`
+    /// and `subscribe`. Clone it to keep it beyond a borrow of the app.
+    pub fn queries(&self) -> &QueryBus {
+        &self.queries
     }
 
-    /// The same sender as [`commands`](Self::commands) and [`queries`](Self::queries), shared:
-    /// for [`Sender::stream_owned`] (a `'static` stream, e.g. an HTTP streaming body) and for
-    /// tasks that outlive a borrow of the app. The builder's `sender()` is the same `Arc`.
+    /// The sender behind [`commands`](Self::commands) and [`queries`](Self::queries): its
+    /// connection state ([`Sender::in_flight`]) and raw sends. The builder's `sender()` is the
+    /// same `Arc`.
     pub fn sender(&self) -> Arc<Sender> {
         Arc::clone(&self.sender)
     }
@@ -467,66 +471,50 @@ impl SnodraMessagingBuilder {
         self
     }
 
-    pub fn command<C, F, Fut>(mut self, handler: F) -> Self
+    pub fn command_handler<C, F, Fut>(mut self, handler: F) -> Self
     where
         C: Command,
         F: Fn(C, MessageContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<C::Reply, MessagingError>> + Send + 'static,
     {
-        self.registry.command::<C, F, Fut>(handler);
+        self.registry.command_handler::<C, F, Fut>(handler);
         self.answering_locally()
     }
 
-    pub fn query<Q, F, Fut>(mut self, handler: F) -> Self
+    pub fn query_handler<Q, F, Fut>(mut self, handler: F) -> Self
     where
         Q: Query,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Q::Reply, MessagingError>> + Send + 'static,
     {
-        self.registry.query::<Q, F, Fut>(handler);
+        self.registry.query_handler::<Q, F, Fut>(handler);
         self.answering_locally()
     }
 
     /// A shared query handler: several services may own `Q`; a point query goes to one
-    /// instance of any owner, a scatter-gather ([`Sender::scatter_gather`]) to all of them. Every
+    /// instance of any owner, a scatter-gather ([`QueryBus::scatter_gather`]) to all of them. Every
     /// service registering `Q` must register it shared, or the hub rejects the later registration
-    /// with `ALREADY_EXISTS`. See [`HandlerRegistry::shared_query`].
+    /// with `ALREADY_EXISTS`. See [`HandlerRegistry::shared_query_handler`].
     ///
     /// # Panics
     /// When `Q` already has a handler here (shared or exclusive).
-    pub fn shared_query<Q, F, Fut>(mut self, handler: F) -> Self
+    pub fn shared_query_handler<Q, F, Fut>(mut self, handler: F) -> Self
     where
         Q: Query,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Q::Reply, MessagingError>> + Send + 'static,
     {
-        self.registry.shared_query::<Q, F, Fut>(handler);
+        self.registry.shared_query_handler::<Q, F, Fut>(handler);
         self.answering_locally()
     }
 
-    /// A streaming query handler: `Q` is served to [`Sender::stream`] callers
+    /// A streaming query handler: `Q` is served to [`QueryBus::stream`] callers
     /// as a stream of `Q::Item`s under their credits; this service is its only owner. See
-    /// [`HandlerRegistry::streaming_query`].
+    /// [`HandlerRegistry::streaming_query_handler`].
     ///
     /// # Panics
     /// When `Q` already has a handler here.
-    pub fn streaming_query<Q, F, Fut, S>(mut self, handler: F) -> Self
-    where
-        Q: StreamingQuery,
-        F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<S, MessagingError>> + Send + 'static,
-        S: futures::Stream<Item = Result<Q::Item, MessagingError>> + Send + 'static,
-    {
-        self.registry.streaming_query::<Q, F, Fut, S>(handler);
-        self.answering_locally()
-    }
-
-    /// A shared streaming query handler: several services may own `Q`; a stream goes to one
-    /// capable instance of any owner. See [`HandlerRegistry::shared_streaming_query`].
-    ///
-    /// # Panics
-    /// When `Q` already has a handler here (shared or exclusive).
-    pub fn shared_streaming_query<Q, F, Fut, S>(mut self, handler: F) -> Self
+    pub fn streaming_query_handler<Q, F, Fut, S>(mut self, handler: F) -> Self
     where
         Q: StreamingQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -534,35 +522,65 @@ impl SnodraMessagingBuilder {
         S: futures::Stream<Item = Result<Q::Item, MessagingError>> + Send + 'static,
     {
         self.registry
-            .shared_streaming_query::<Q, F, Fut, S>(handler);
+            .streaming_query_handler::<Q, F, Fut, S>(handler);
+        self.answering_locally()
+    }
+
+    /// A shared streaming query handler: several services may own `Q`; a stream goes to one
+    /// capable instance of any owner. See [`HandlerRegistry::shared_streaming_query_handler`].
+    ///
+    /// # Panics
+    /// When `Q` already has a handler here (shared or exclusive).
+    pub fn shared_streaming_query_handler<Q, F, Fut, S>(mut self, handler: F) -> Self
+    where
+        Q: StreamingQuery,
+        F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S, MessagingError>> + Send + 'static,
+        S: futures::Stream<Item = Result<Q::Item, MessagingError>> + Send + 'static,
+    {
+        self.registry
+            .shared_streaming_query_handler::<Q, F, Fut, S>(handler);
         self.answering_locally()
     }
 
     /// An event handler in the unnamed processor `default` (with the sagas): the subscription
-    /// `<service>.default` and the markers `processor:default:<eventId>`.
-    pub fn event<E, F, Fut>(self, handler: F) -> Self
+    /// `<service>.default` and the markers `processor:default:<eventId>`. Its processing group,
+    /// and whether it runs for a replayed record, come with
+    /// [`event_handler_with`](Self::event_handler_with).
+    pub fn event_handler<E, F, Fut>(self, handler: F) -> Self
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.event_with::<E, F, Fut>(EventOptions::new(), handler)
+        self.event_handler_with::<E, F, Fut>(EventOptions::new(), handler)
     }
 
-    /// An event handler registered with `options`: its processor (`default` unless
-    /// [`EventOptions::processor`], as [`event_in`](Self::event_in)) and whether it runs again for
+    /// An event handler registered with `options`: its processing group
+    /// ([`EventOptions::processing_group`], `default` without one) and whether it runs again for
     /// a record its processor replays after a reset ([`EventOptions::disallow_replay`]).
     ///
+    /// A processing group is a named event processor: its own subscription
+    /// `<service>.<group>` of the event store, its own markers (`processor:<group>:<eventId>`),
+    /// position, dead letters and failure domain, so a slow or failing handler there never holds
+    /// the other processors. Stage 1 only: sagas run in `default`. The name matches
+    /// `^[a-z0-9][a-z0-9-]{0,47}$` and is not `default`; otherwise [`start`](Self::start) fails
+    /// naming the handler. One event type may be handled in several processors; each gets every
+    /// record.
+    ///
     /// ```ignore
-    /// builder.event_with::<OrderPlaced, _, _>(EventOptions::new().disallow_replay(), |e, ctx| async move { ... })
+    /// builder.event_handler_with::<OrderPlaced, _, _>(
+    ///     EventOptions::new().processing_group("projections").disallow_replay(),
+    ///     |e, ctx| async move { ... },
+    /// )
     /// ```
-    pub fn event_with<E, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
+    pub fn event_handler_with<E, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        let registry = match options.processor_name() {
+        let registry = match options.processing_group_name() {
             None => &mut self.registry,
             Some(processor) => {
                 match validate_processor_name(processor, &format!("event handler for {}", E::TYPE))
@@ -576,9 +594,9 @@ impl SnodraMessagingBuilder {
             }
         };
         let registered = if options.disallows_replay() {
-            registry.try_event_disallowing_replay::<E, F, Fut>(handler)
+            registry.try_event_handler_disallowing_replay::<E, F, Fut>(handler)
         } else {
-            registry.try_event::<E, F, Fut>(handler)
+            registry.try_event_handler::<E, F, Fut>(handler)
         };
         if let Err(e) = registered {
             // Two handlers of one event type in one processor that disagree on its version or
@@ -588,7 +606,7 @@ impl SnodraMessagingBuilder {
         self
     }
 
-    /// A reset handler of processor `processor` (`default`, or a name given to `event_in`):
+    /// A reset handler of processor `processor` (`default`, or a processing group):
     /// runs once per reset that replays a range, on the instance
     /// executing it, before the markers and the positions change, with the target and the ranges.
     /// The handlers of a processor run in registration order; an error (or a panic) refuses the
@@ -608,57 +626,38 @@ impl SnodraMessagingBuilder {
         self
     }
 
-    /// An event handler in the named processor `processor`:
-    /// its own subscription `<service>.<processor>` of the event store, its own markers
-    /// (`processor:<processor>:<eventId>`), position, dead letters and failure domain, so a slow
-    /// or failing handler there never holds the other processors. Stage 1 only: sagas run in
-    /// `default`. The name matches `^[a-z0-9][a-z0-9-]{0,47}$` and is not `default`; otherwise
-    /// [`start`](Self::start) fails naming the handler. One event type may be handled in several
-    /// processors; each gets every record.
-    ///
-    /// ```ignore
-    /// builder.event_in::<OrderPlaced, _, _>("projections", |e, ctx| async move { ... })
-    /// ```
-    pub fn event_in<E, F, Fut>(self, processor: &str, handler: F) -> Self
-    where
-        E: Event,
-        F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
-    {
-        self.event_with::<E, F, Fut>(EventOptions::new().processor(processor), handler)
-    }
-
     /// A subscription query handler: `handler` answers the initial result of
-    /// `Q` for [`Sender::subscribe`] callers; this service is its only owner. The updates come
+    /// `Q` for [`QueryBus::subscribe`] callers; this service is its only owner. The updates come
     /// from the [`QueryUpdateEmitter`] (`emitter()`), called by whatever changes the data. See
-    /// [`HandlerRegistry::subscription_query`].
+    /// [`HandlerRegistry::subscription_query_handler`].
     ///
     /// # Panics
     /// When `Q` already has a handler here.
-    pub fn subscription_query<Q, F, Fut>(mut self, handler: F) -> Self
-    where
-        Q: SubscriptionQuery,
-        F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Q::Initial, MessagingError>> + Send + 'static,
-    {
-        self.registry.subscription_query::<Q, F, Fut>(handler);
-        self.answering_locally()
-    }
-
-    /// A shared subscription query handler: several services may own `Q`; a subscription
-    /// reaches every capable instance of every owner. See
-    /// [`HandlerRegistry::shared_subscription_query`].
-    ///
-    /// # Panics
-    /// When `Q` already has a handler here (shared or exclusive).
-    pub fn shared_subscription_query<Q, F, Fut>(mut self, handler: F) -> Self
+    pub fn subscription_query_handler<Q, F, Fut>(mut self, handler: F) -> Self
     where
         Q: SubscriptionQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Q::Initial, MessagingError>> + Send + 'static,
     {
         self.registry
-            .shared_subscription_query::<Q, F, Fut>(handler);
+            .subscription_query_handler::<Q, F, Fut>(handler);
+        self.answering_locally()
+    }
+
+    /// A shared subscription query handler: several services may own `Q`; a subscription
+    /// reaches every capable instance of every owner. See
+    /// [`HandlerRegistry::shared_subscription_query_handler`].
+    ///
+    /// # Panics
+    /// When `Q` already has a handler here (shared or exclusive).
+    pub fn shared_subscription_query_handler<Q, F, Fut>(mut self, handler: F) -> Self
+    where
+        Q: SubscriptionQuery,
+        F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Q::Initial, MessagingError>> + Send + 'static,
+    {
+        self.registry
+            .shared_subscription_query_handler::<Q, F, Fut>(handler);
         self.answering_locally()
     }
 
@@ -713,7 +712,7 @@ impl SnodraMessagingBuilder {
     ///
     /// # Panics
     /// When `C` already has a handler here.
-    pub fn idempotent_command<C, F, Fut>(
+    pub fn idempotent_command_handler<C, F, Fut>(
         mut self,
         key: IdempotencyKey<C>,
         external_idempotent: bool,
@@ -724,7 +723,7 @@ impl SnodraMessagingBuilder {
         F: Fn(C, MessageContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<C::Reply, MessagingError>> + Send + 'static,
     {
-        self.registry.idempotent_command::<C, F, Fut>(
+        self.registry.idempotent_command_handler::<C, F, Fut>(
             &self.external_calls,
             key,
             external_idempotent,
@@ -734,10 +733,10 @@ impl SnodraMessagingBuilder {
     }
 
     /// An idempotent event handler (an `@IdempotentHandler @EventHandler`): see
-    /// [`idempotent_command`](Self::idempotent_command). Its body runs inside the ordinary
+    /// [`idempotent_command_handler`](Self::idempotent_command_handler). Its body runs inside the ordinary
     /// handlers' transaction, so a slow external call holds it open: prefer a command
     /// handler for slow calls.
-    pub fn idempotent_event<E, F, Fut>(
+    pub fn idempotent_event_handler<E, F, Fut>(
         mut self,
         key: IdempotencyKey<E>,
         external_idempotent: bool,
@@ -748,7 +747,7 @@ impl SnodraMessagingBuilder {
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        if let Err(e) = self.registry.idempotent_event::<E, F, Fut>(
+        if let Err(e) = self.registry.idempotent_event_handler::<E, F, Fut>(
             &self.external_calls,
             key,
             external_idempotent,
@@ -827,7 +826,19 @@ impl SnodraMessagingBuilder {
         self.events.clone()
     }
 
-    /// The command/query sender, to capture in handlers that send.
+    /// The command bus, to capture in handlers that send commands: the same one as the app's
+    /// `commands()`.
+    pub fn commands(&self) -> CommandBus {
+        self.sender.commands()
+    }
+
+    /// The query bus, to capture in handlers that send queries: the same one as the app's
+    /// `queries()`.
+    pub fn queries(&self) -> QueryBus {
+        self.sender.queries()
+    }
+
+    /// The sender behind [`commands`](Self::commands) and [`queries`](Self::queries).
     pub fn sender(&self) -> Arc<Sender> {
         Arc::clone(&self.sender)
     }
@@ -1242,6 +1253,8 @@ impl SnodraMessagingBuilder {
         tracing::info!(service = %config.service_name, instance = %hubs.instance_id(), hubs = %hub_targets, commands = ?registry.command_types(), queries = ?registry.exclusive_query_types(), shared_queries = ?registry.shared_query_types(), streaming_queries = ?registry.streaming_query_types(), subscription_queries = ?registry.subscription_query_types(), events = ?registry.event_types(), sagas = ?runtime.as_ref().map(|r| r.saga_types()).unwrap_or_default(), idempotent = ?registry.idempotent_handlers(), processors = ?monitors.iter().map(|m| m.name().to_string()).collect::<Vec<_>>(), dead_letter_mode = config.dead_letter_mode.as_str(), store = store.as_ref().map_or("none", |s| s.name()), event_store = event_store.as_ref().map_or("none", |e| e.name()), "snodra messaging started");
         Ok(SnodraMessaging {
             hubs,
+            commands: sender.commands(),
+            queries: sender.queries(),
             sender,
             dispatcher,
             emitter,

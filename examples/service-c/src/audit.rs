@@ -42,7 +42,7 @@ use snodra_messaging::{MessagingError, SnodraMessagingBuilder};
 
 use crate::messages::ShoutAudit;
 
-/// The processor's name: `builder.event_in::<ShoutAudit, _, _>(PROCESSOR, ...)`.
+/// The processor's name: `builder.event_handler_with::<ShoutAudit, _, _>(EventOptions::new().processing_group(PROCESSOR), ...)`.
 pub const PROCESSOR: &str = "audit";
 /// While the switch is on, a note whose text starts with this fails.
 const POISON: &str = "poison";
@@ -112,12 +112,17 @@ impl From<&ResetContext> for ResetView {
 pub fn register(builder: SnodraMessagingBuilder, audit: &Audit) -> SnodraMessagingBuilder {
     let (handler, notifier, resets) = (audit.clone(), audit.clone(), audit.clone());
     builder
-        .event_in::<ShoutAudit, _, _>(PROCESSOR, move |e, _ctx| {
-            let handled = handler.handle(e);
-            async move { handled }
-        })
-        .event_with::<ShoutAudit, _, _>(
-            EventOptions::new().processor(PROCESSOR).disallow_replay(),
+        .event_handler_with::<ShoutAudit, _, _>(
+            EventOptions::new().processing_group(PROCESSOR),
+            move |e, _ctx| {
+                let handled = handler.handle(e);
+                async move { handled }
+            },
+        )
+        .event_handler_with::<ShoutAudit, _, _>(
+            EventOptions::new()
+                .processing_group(PROCESSOR)
+                .disallow_replay(),
             move |e, _ctx| {
                 notifier.notify(e);
                 async { Ok(()) }

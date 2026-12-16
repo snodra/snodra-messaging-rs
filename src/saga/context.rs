@@ -54,6 +54,71 @@ pub(crate) enum DeadlineOp {
     CancelAll(String),
 }
 
+/// When a deadline falls due: after a duration from the handling's now, or at an instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    After(Duration),
+    At(SystemTime),
+}
+
+impl From<Duration> for Due {
+    fn from(after: Duration) -> Due {
+        Due::After(after)
+    }
+}
+
+impl From<SystemTime> for Due {
+    fn from(at: SystemTime) -> Due {
+        Due::At(at)
+    }
+}
+
+/// The deadlines of the saga instance a handler runs for ([`SagaContext::deadlines`]).
+pub struct Deadlines<'a> {
+    context: &'a mut SagaContext,
+}
+
+impl Deadlines<'_> {
+    /// Schedules a deadline named `name`, due `due` (a [`Duration`] from now, or a
+    /// [`SystemTime`]), with an optional payload its handler reads; returns its id.
+    pub fn schedule<P: Serialize>(
+        &mut self,
+        due: impl Into<Due>,
+        name: &str,
+        payload: Option<&P>,
+    ) -> Result<String, MessagingError> {
+        let at = match due.into() {
+            Due::After(after) => self.context.now + after,
+            Due::At(at) => at,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        self.context.effects.deadlines.push(DeadlineOp::Schedule {
+            id: id.clone(),
+            name: name.to_string(),
+            due_at: at,
+            payload: payload.map(serde_json::to_string).transpose()?,
+            payload_type: payload.map(|_| std::any::type_name::<P>().to_string()),
+        });
+        Ok(id)
+    }
+
+    /// Cancels the deadline `id` (no effect when it already fired or was cancelled).
+    pub fn cancel(&mut self, id: &str) {
+        self.context
+            .effects
+            .deadlines
+            .push(DeadlineOp::Cancel(id.to_string()));
+    }
+
+    /// Cancels every scheduled deadline of this saga named `name`.
+    pub fn cancel_all(&mut self, name: &str) {
+        self.context
+            .effects
+            .deadlines
+            .push(DeadlineOp::CancelAll(name.to_string()));
+    }
+}
+
 /// Everything one handling recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
@@ -77,7 +142,7 @@ pub struct SagaContext {
 }
 
 impl SagaContext {
-    /// A context for one handler call of instance `saga_id`; `now` is what `schedule_after` counts
+    /// A context for one handler call of instance `saga_id`; `now` is what a deadline scheduled after a duration counts
     /// from (the runtime's clock).
     pub(crate) fn new(saga_id: String, message: MessageContext, now: SystemTime) -> SagaContext {
         SagaContext {
@@ -188,46 +253,10 @@ impl SagaContext {
         Ok(())
     }
 
-    /// Schedules a deadline named `name` to fire `after` from now; returns its id.
-    pub fn schedule_after<P: Serialize>(
-        &mut self,
-        after: Duration,
-        name: &str,
-        payload: Option<&P>,
-    ) -> Result<String, MessagingError> {
-        self.schedule_at(self.now + after, name, payload)
-    }
-
-    /// Schedules a deadline named `name` to fire at `at`; returns its id.
-    pub fn schedule_at<P: Serialize>(
-        &mut self,
-        at: SystemTime,
-        name: &str,
-        payload: Option<&P>,
-    ) -> Result<String, MessagingError> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.effects.deadlines.push(DeadlineOp::Schedule {
-            id: id.clone(),
-            name: name.to_string(),
-            due_at: at,
-            payload: payload.map(serde_json::to_string).transpose()?,
-            payload_type: payload.map(|_| std::any::type_name::<P>().to_string()),
-        });
-        Ok(id)
-    }
-
-    /// Cancels the deadline `id` (no effect when it already fired or was cancelled).
-    pub fn cancel(&mut self, id: &str) {
-        self.effects
-            .deadlines
-            .push(DeadlineOp::Cancel(id.to_string()));
-    }
-
-    /// Cancels every scheduled deadline of this saga named `name`.
-    pub fn cancel_all(&mut self, name: &str) {
-        self.effects
-            .deadlines
-            .push(DeadlineOp::CancelAll(name.to_string()));
+    /// The deadlines of this saga instance: [`Deadlines::schedule`], [`Deadlines::cancel`],
+    /// [`Deadlines::cancel_all`], recorded with the handling like everything else here.
+    pub fn deadlines(&mut self) -> Deadlines<'_> {
+        Deadlines { context: self }
     }
 
     /// What was recorded so far.
@@ -345,16 +374,17 @@ mod tests {
     fn deadlines_are_scheduled_relative_to_now_and_cancelled_in_call_order() {
         let mut c = ctx();
         let id = c
-            .schedule_after(
+            .deadlines()
+            .schedule(
                 Duration::from_secs(30),
                 "timeout",
                 Some(&Charged { amount: 2 }),
             )
             .unwrap();
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(9_000);
-        let id2 = c.schedule_at::<()>(at, "poll", None).unwrap();
-        c.cancel(&id);
-        c.cancel_all("poll");
+        let id2 = c.deadlines().schedule::<()>(at, "poll", None).unwrap();
+        c.deadlines().cancel(&id);
+        c.deadlines().cancel_all("poll");
         assert_ne!(id, id2);
         assert_eq!(c.effects().deadlines.len(), 4);
         match &c.effects().deadlines[0] {

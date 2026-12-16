@@ -146,22 +146,26 @@ async fn every_call_is_timed_by_kind_type_and_final_outcome() {
     .await;
     let ping = || Ping { text: "x".into() };
     sender
-        .send_command(&ping(), SendOptions::default())
+        .commands()
+        .send(&ping(), SendOptions::default())
         .await
         .unwrap();
     sender
-        .send_command(&ping(), SendOptions::default())
+        .commands()
+        .send(&ping(), SendOptions::default())
         .await
         .unwrap();
     assert!(
         sender
-            .send_query(&Count { name: "c".into() }, SendOptions::default())
+            .queries()
+            .send(&Count { name: "c".into() }, SendOptions::default())
             .await
             .is_err()
     );
     assert!(
         sender
-            .send_command(&Nop {}, SendOptions::default())
+            .commands()
+            .send(&Nop {}, SendOptions::default())
             .await
             .is_err()
     );
@@ -192,7 +196,8 @@ async fn send_command_round_trips_reply() {
         .await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     let pong = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(pong, Pong { echoed: "x".into() });
@@ -213,7 +218,8 @@ async fn send_query_round_trips_reply_with_routing_key() {
         .await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     let total = sender
-        .send_query(
+        .queries()
+        .send(
             &Count { name: "abc".into() },
             SendOptions {
                 routing_key: Some("abc".into()),
@@ -237,7 +243,8 @@ async fn hub_error_no_handler_maps_to_no_handler() {
         .await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     let err = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -259,7 +266,8 @@ async fn a_no_handler_that_names_the_live_versions_reaches_the_caller_whole() {
         .await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     let err = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -288,7 +296,8 @@ async fn hub_error_permission_denied_maps_to_access_denied() {
     .await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     let err = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -305,7 +314,8 @@ async fn send_decodes_unit_from_empty_object() {
     hub.set_responder(|req| Some(reply_with(&req, "{}"))).await;
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(2))).await;
     sender
-        .send_command(&Nop {}, SendOptions::default())
+        .commands()
+        .send(&Nop {}, SendOptions::default())
         .await
         .unwrap();
     conn.shutdown().await;
@@ -326,7 +336,8 @@ async fn request_carries_correlation_and_forwarded_authorization() {
     CURRENT
         .scope(ctx, async {
             sender
-                .send_command(&Ping { text: "x".into() }, SendOptions::default())
+                .commands()
+                .send(&Ping { text: "x".into() }, SendOptions::default())
                 .await
                 .unwrap()
         })
@@ -343,7 +354,8 @@ async fn request_carries_correlation_and_forwarded_authorization() {
 
     // Outside any handler: a fresh correlation id, no authorization.
     sender
-        .send_command(&Ping { text: "y".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "y".into() }, SendOptions::default())
         .await
         .unwrap();
     let headers = &hub.requests().await[1].headers;
@@ -365,7 +377,8 @@ async fn disconnect_fails_written_request_with_hub_connection_lost() {
         let sender = Arc::clone(&sender);
         async move {
             sender
-                .send_command(&Ping { text: "x".into() }, SendOptions::default())
+                .commands()
+                .send(&Ping { text: "x".into() }, SendOptions::default())
                 .await
         }
     });
@@ -390,7 +403,8 @@ async fn no_reply_times_out() {
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(10))).await;
     let started = std::time::Instant::now();
     let err = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 timeout: Some(Duration::from_millis(200)),
@@ -415,11 +429,13 @@ async fn the_hub_gets_zero_unless_a_timeout_was_chosen() {
     hub.set_responder(|req| Some(reply_with(&req, "{}"))).await;
     let (sender, conn) = sender(&hub, None).await;
     sender
-        .send_command(&Nop {}, SendOptions::default())
+        .commands()
+        .send(&Nop {}, SendOptions::default())
         .await
         .unwrap();
     sender
-        .send_command(
+        .commands()
+        .send(
             &Nop {},
             SendOptions {
                 timeout: Some(Duration::from_millis(1_234)),
@@ -448,7 +464,8 @@ async fn local_guard_uses_the_acks_per_type_timeout() {
     let (sender, conn) = sender(&hub, None).await;
     let started = std::time::Instant::now();
     let err = sender
-        .send_command(&Nop {}, SendOptions::default())
+        .commands()
+        .send(&Nop {}, SendOptions::default())
         .await
         .unwrap_err();
     let took = started.elapsed();
@@ -473,7 +490,8 @@ async fn send_with_no_stream_is_hub_unavailable() {
     conn.shutdown().await; // no live stream any more: nothing can be written
     let started = std::time::Instant::now();
     let err = sender
-        .send_command(
+        .commands()
+        .send(
             &Nop {},
             SendOptions {
                 timeout: Some(Duration::from_millis(300)),
@@ -497,7 +515,8 @@ async fn disconnect_of_another_stream_leaves_a_pending_request_alone() {
         let sender = Arc::clone(&sender);
         async move {
             sender
-                .send_command(&Ping { text: "x".into() }, SendOptions::default())
+                .commands()
+                .send(&Ping { text: "x".into() }, SendOptions::default())
                 .await
         }
     });
@@ -543,7 +562,9 @@ async fn dropped_caller_future_leaves_no_pending_entry() {
     let (sender, conn) = sender(&hub, Some(Duration::from_secs(10))).await;
     let gave_up = tokio::time::timeout(
         Duration::from_millis(200),
-        sender.send_command(&Ping { text: "x".into() }, SendOptions::default()),
+        sender
+            .commands()
+            .send(&Ping { text: "x".into() }, SendOptions::default()),
     )
     .await;
     assert!(gave_up.is_err(), "the fake hub never answers");
@@ -570,11 +591,13 @@ async fn priority_comes_from_send_options_then_config_then_zero() {
     .await;
     let ping = || Ping { text: "x".into() };
     sender
-        .send_command(&ping(), SendOptions::default())
+        .commands()
+        .send(&ping(), SendOptions::default())
         .await
         .unwrap();
     sender
-        .send_command(
+        .commands()
+        .send(
             &ping(),
             SendOptions {
                 priority: Some(-3),
@@ -585,7 +608,8 @@ async fn priority_comes_from_send_options_then_config_then_zero() {
         .unwrap();
     hub.set_responder(|req| Some(reply_with(&req, "{}"))).await;
     sender
-        .send_command(&Nop {}, SendOptions::default())
+        .commands()
+        .send(&Nop {}, SendOptions::default())
         .await
         .unwrap();
     let priorities: Vec<i32> = hub.requests().await.iter().map(|r| r.priority).collect();
@@ -601,7 +625,8 @@ async fn resource_exhausted_maps_to_handler_busy() {
         .await;
     let (sender, conn) = sender(&hub, None).await;
     let err = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -651,7 +676,8 @@ async fn retry_resends_a_busy_command_with_a_fresh_id() {
     )
     .await;
     let pong = sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(pong, Pong { echoed: "x".into() });
@@ -685,7 +711,8 @@ async fn retry_follows_the_classification_per_kind() {
         .await;
         failing_then_ok(&hub, 1, code, r#"{"echoed":"x"}"#).await;
         let c = sender
-            .send_command(&Ping { text: "x".into() }, SendOptions::default())
+            .commands()
+            .send(&Ping { text: "x".into() }, SendOptions::default())
             .await;
         assert_eq!(c.is_ok(), command, "command after {code:?}: {c:?}");
         let attempts_c = hub.requests().await.len();
@@ -697,7 +724,8 @@ async fn retry_follows_the_classification_per_kind() {
 
         failing_then_ok(&hub, 1, code, r#"{"n":1}"#).await;
         let q = sender
-            .send_query(&Count { name: "a".into() }, SendOptions::default())
+            .queries()
+            .send(&Count { name: "a".into() }, SendOptions::default())
             .await;
         assert_eq!(q.is_ok(), query, "query after {code:?}: {q:?}");
         let attempts_q = hub.requests().await.len() - attempts_c;
@@ -724,7 +752,8 @@ async fn a_policy_built_in_code_is_in_force_as_written() {
         ..RetryPolicy::default()
     };
     let pong = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 retry: Some(policy),
@@ -752,7 +781,8 @@ async fn a_policy_with_zero_attempts_fails_the_call_before_anything_is_sent() {
     };
     let (sender, conn) = sender(&hub, None).await;
     let per_call = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 retry: Some(zero.clone()),
@@ -773,7 +803,8 @@ async fn a_policy_with_zero_attempts_fails_the_call_before_anything_is_sent() {
     )
     .await;
     let from_settings = configured
-        .send_query(&Count { name: "a".into() }, SendOptions::default())
+        .queries()
+        .send(&Count { name: "a".into() }, SendOptions::default())
         .await;
     assert!(
         matches!(from_settings, Err(MessagingError::InvalidMessage(_))),
@@ -782,7 +813,8 @@ async fn a_policy_with_zero_attempts_fails_the_call_before_anything_is_sent() {
     assert!(hub.requests().await.is_empty(), "nothing may be sent");
     // A valid policy for the call wins over the invalid configured one.
     let total = configured
-        .send_query(
+        .queries()
+        .send(
             &Count { name: "a".into() },
             SendOptions {
                 retry: Some(RetryPolicy::NONE),
@@ -803,7 +835,8 @@ async fn retry_can_be_switched_per_call() {
     failing_then_ok(&hub, 1, ErrorCode::NoHandler, r#"{"echoed":"x"}"#).await;
     let (sender, conn) = sender(&hub, None).await; // no policy in the settings
     let ok = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 retry: Some(fast_retry()),
@@ -822,7 +855,8 @@ async fn retry_can_be_switched_per_call() {
     )
     .await;
     let off = sender2
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 retry: Some(RetryPolicy::NONE),
@@ -858,7 +892,8 @@ async fn all_attempts_stay_within_the_callers_budget() {
     .await;
     let started = std::time::Instant::now();
     let err = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 timeout: Some(Duration::from_millis(600)),
@@ -917,7 +952,8 @@ async fn without_a_chosen_timeout_the_budget_is_the_hubs_bound_for_the_type() {
     )
     .await;
     sender
-        .send_command(&Ping { text: "x".into() }, SendOptions::default())
+        .commands()
+        .send(&Ping { text: "x".into() }, SendOptions::default())
         .await
         .unwrap_err();
     let sent = hub.requests().await;
@@ -962,7 +998,8 @@ async fn a_retry_starts_only_with_room_left_in_the_budget() {
     .await;
     let started = std::time::Instant::now();
     let err = sender
-        .send_command(
+        .commands()
+        .send(
             &Ping { text: "x".into() },
             SendOptions {
                 timeout: Some(Duration::from_secs(1)),
@@ -997,7 +1034,8 @@ async fn a_sub_millisecond_budget_is_sent_as_one_millisecond_never_as_unset() {
     for (n, retry) in [Some(fast_retry()), None].into_iter().enumerate() {
         let (sender, conn) = sender(&hub, None).await;
         let err = sender
-            .send_command(
+            .commands()
+            .send(
                 &Ping { text: "x".into() },
                 SendOptions {
                     timeout: Some(Duration::from_micros(500)),
@@ -1057,6 +1095,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
         ..Default::default()
     };
     let e = sender
+        .queries()
         .scatter_gather(&Count { name: "a".into() }, own())
         .await
         .unwrap_err();
@@ -1066,6 +1105,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
         3
     );
     let items: Vec<_> = sender
+        .queries()
         .scatter_gather_stream(&Count { name: "a".into() }, own())
         .collect()
         .await;
@@ -1079,6 +1119,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
     );
     // Without its own policy: the configured one (none here), so one attempt.
     sender
+        .queries()
         .scatter_gather(&Count { name: "a".into() }, ScatterOptions::default())
         .await
         .unwrap_err();
@@ -1088,6 +1129,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
     );
 
     let e = sender
+        .queries()
         .subscribe(
             &Watch {},
             SubscriptionOptions {
@@ -1112,6 +1154,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
     )
     .await;
     configured
+        .queries()
         .scatter_gather(&Count { name: "a".into() }, ScatterOptions::default())
         .await
         .unwrap_err();
@@ -1120,6 +1163,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
         10
     );
     configured
+        .queries()
         .scatter_gather(
             &Count { name: "a".into() },
             ScatterOptions {
@@ -1134,6 +1178,7 @@ async fn a_scatter_call_retries_with_its_own_policy() {
         11
     );
     configured
+        .queries()
         .subscribe(
             &Watch {},
             SubscriptionOptions {

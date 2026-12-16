@@ -130,7 +130,7 @@ async fn main() -> Result<(), MessagingError> {
     let poll_events = builder.events();
     // The named processor `audit`: its own consumer, group and dead letters.
     let app = audit::register(builder, &audit)
-        .command::<Shout, _, _>(move |cmd, ctx| {
+        .command_handler::<Shout, _, _>(move |cmd, ctx| {
             let events = shout_events.clone();
             async move {
                 let text = handlers::shout(&cmd.text);
@@ -152,7 +152,7 @@ async fn main() -> Result<(), MessagingError> {
                 Ok(Shouted { text })
             }
         })
-        .query::<Reverse, _, _>(move |q, _ctx| {
+        .query_handler::<Reverse, _, _>(move |q, _ctx| {
             let events = reverse_events.clone();
             async move {
                 let text = handlers::reverse(&q.text);
@@ -169,7 +169,7 @@ async fn main() -> Result<(), MessagingError> {
                 Ok(Reversed { text })
             }
         })
-        .shared_query::<Inventory, _, _>(move |q, _ctx| {
+        .shared_query_handler::<Inventory, _, _>(move |q, _ctx| {
             let n = answered.fetch_add(1, Ordering::Relaxed) + 1;
             let level = handlers::inventory(&service, &instance, &q.item, n);
             async move {
@@ -177,14 +177,14 @@ async fn main() -> Result<(), MessagingError> {
                 Ok(level)
             }
         })
-        .shared_streaming_query::<Rows, _, _, _>(move |q, _ctx| {
+        .shared_streaming_query_handler::<Rows, _, _, _>(move |q, _ctx| {
             let (service, instance) = (rows_service.clone(), rows_instance.clone());
             async move {
                 tracing::info!("C: streaming Rows count={} failAt={}", q.count, q.fail_at);
                 Ok(handlers::rows(&service, &instance, q.count, q.fail_at))
             }
         })
-        .shared_subscription_query::<WatchCounter, _, _>(move |q, _ctx| {
+        .shared_subscription_query_handler::<WatchCounter, _, _>(move |q, _ctx| {
             let counter = watch_counters.current(&q.name);
             async move {
                 tracing::info!(
@@ -195,7 +195,7 @@ async fn main() -> Result<(), MessagingError> {
                 Ok(counter)
             }
         })
-        .command::<IncrementCounter, _, _>(move |cmd, _ctx| {
+        .command_handler::<IncrementCounter, _, _>(move |cmd, _ctx| {
             let emitter = emitter.clone();
             let counters = increment_counters.clone();
             let own = increment_service.clone();
@@ -212,7 +212,7 @@ async fn main() -> Result<(), MessagingError> {
                 Ok(counter)
             }
         })
-        .shared_query::<OpenSubscriptions, _, _>(move |_q, _ctx| {
+        .shared_query_handler::<OpenSubscriptions, _, _>(move |_q, _ctx| {
             let count: SubscriptionCount = handlers::subscription_count(
                 &count_service,
                 &count_instance,
@@ -220,7 +220,7 @@ async fn main() -> Result<(), MessagingError> {
             );
             async move { Ok(count) }
         })
-        .event::<GreetingDelivered, _, _>(|e, _ctx| async move {
+        .event_handler::<GreetingDelivered, _, _>(|e, _ctx| async move {
             tracing::info!("C: received GreetingDelivered id={} name={}", e.id, e.name);
             Ok(())
         })
@@ -228,7 +228,7 @@ async fn main() -> Result<(), MessagingError> {
         .saga(banner::SAGA, banner::banner_saga)
         // Submits the banner; the command's `idempotency-key` (`<sagaId>:<seq>`) goes to the
         // printer too, which de-duplicates by it.
-        .idempotent_command::<PrintBanner, _, _>(
+        .idempotent_command_handler::<PrintBanner, _, _>(
             IdempotencyKey::default(),
             false,
             move |cmd, ctx| {
@@ -250,7 +250,7 @@ async fn main() -> Result<(), MessagingError> {
         )
         // Asks the printer about the job and publishes BannerPrinted when it is done: one call per
         // attempt number, however often the relay sends it.
-        .idempotent_command::<PollBannerJob, _, _>(
+        .idempotent_command_handler::<PollBannerJob, _, _>(
             IdempotencyKey::From(|cmd, _| format!("poll:{}:{}", cmd.job_id, cmd.attempt)),
             false,
             move |cmd, _ctx| {
@@ -259,14 +259,14 @@ async fn main() -> Result<(), MessagingError> {
             },
         )
         .external_source(printer::SOURCE, printer_source, printer::translate)
-        .event::<BannerPrinted, _, _>(move |e, _ctx| {
+        .event_handler::<BannerPrinted, _, _>(move |e, _ctx| {
             printed_outcomes.printed(&e);
             async move {
                 tracing::info!("C: banner {} printed", e.job_id);
                 Ok(())
             }
         })
-        .event::<BannerFailed, _, _>(move |e, _ctx| {
+        .event_handler::<BannerFailed, _, _>(move |e, _ctx| {
             failed_outcomes.failed(&e);
             async move {
                 tracing::info!("C: banner {} failed: {}", e.job_id, e.reason);

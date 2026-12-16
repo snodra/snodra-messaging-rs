@@ -32,9 +32,10 @@ pub use pool::{
 };
 pub use registry::{EventContext, HandlerRegistry};
 pub use sender::{
-    DEFAULT_CREDIT, DEFAULT_REQUEST_TIMEOUT, LOCAL_GUARD_MARGIN, RETRY_MIN_REMAINING, RemoteError,
-    ScatterOptions, ScatterPart, ScatterResult, SendOptions, Sender, SenderSettings, StreamOptions,
-    Subscription, SubscriptionOptions, request_timing, retry_budget,
+    CommandBus, DEFAULT_CREDIT, DEFAULT_REQUEST_TIMEOUT, LOCAL_GUARD_MARGIN, QueryBus,
+    RETRY_MIN_REMAINING, RemoteError, ScatterOptions, ScatterPart, ScatterResult, SendOptions,
+    Sender, SenderSettings, StreamOptions, Subscription, SubscriptionOptions, request_timing,
+    retry_budget,
 };
 pub use subscriptions::{DEFAULT_MAX_SUBSCRIPTIONS, QueryUpdateEmitter};
 pub use targets::{

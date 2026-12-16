@@ -65,7 +65,7 @@ let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
     .store(Arc::new(store)) // the outbox, the markers and every other port
     .event_store(events) // where the relay publishes and the processors read
-    .event::<OrderPlaced, _, _>(|placed, ctx| async move {
+    .event_handler::<OrderPlaced, _, _>(|placed, ctx| async move {
         // The handler's row joins the transaction of the event, with its processed-event marker.
         let mut tx = ctx.tx.lock().await;
         sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1") // PostgreSQL; ? on MySQL

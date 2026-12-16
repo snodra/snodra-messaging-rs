@@ -160,12 +160,12 @@ pub fn order_saga(gate: &Arc<Gate>) -> SagaType {
                     },
                     Some(&format!("k-{}", e.order_id)),
                 )?;
-                ctx.schedule_after(
+                ctx.deadlines().schedule(
                     Duration::from_secs(600),
                     "timeout",
                     Some(&format!("p-{}", e.order_id)),
                 )?;
-                ctx.schedule_at(
+                ctx.deadlines().schedule(
                     t0() + Duration::from_secs(2 * 3600),
                     "nudge",
                     Some(&Nudge {

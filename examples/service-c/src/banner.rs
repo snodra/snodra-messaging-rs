@@ -89,9 +89,11 @@ pub fn banner_saga(d: SagaDefinition<Banner>) -> SagaDefinition<Banner> {
             },
             None,
         )?;
-        ctx.schedule_after::<()>(TIMEOUT, TIMEOUT_DEADLINE, None)?;
+        ctx.deadlines()
+            .schedule::<()>(TIMEOUT, TIMEOUT_DEADLINE, None)?;
         if text.starts_with(POLL_PREFIX) {
-            ctx.schedule_after::<()>(POLL_EVERY, POLL_DEADLINE, None)?;
+            ctx.deadlines()
+                .schedule::<()>(POLL_EVERY, POLL_DEADLINE, None)?;
         }
         Ok(())
     })
@@ -106,7 +108,8 @@ pub fn banner_saga(d: SagaDefinition<Banner>) -> SagaDefinition<Banner> {
             },
             None,
         )?;
-        ctx.schedule_after::<()>(POLL_EVERY, POLL_DEADLINE, None)?;
+        ctx.deadlines()
+            .schedule::<()>(POLL_EVERY, POLL_DEADLINE, None)?;
         Ok(())
     })
     .on_deadline::<IgnoredAny>(TIMEOUT_DEADLINE, |s, _, ctx| {

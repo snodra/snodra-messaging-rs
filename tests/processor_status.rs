@@ -116,7 +116,7 @@ async fn the_lag_of_records_produced_while_stopped_shows_while_the_handler_is_bu
     // The first run handles three records.
     let app = builder("svc-st", &hub.address(), &kafka.bootstrap, &uri, topic)
         .await
-        .event::<Ticked, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Ticked, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -164,7 +164,7 @@ async fn the_lag_of_records_produced_while_stopped_shows_while_the_handler_is_bu
             .unwrap()
             .store(support::mongo_store(&uri).await)
             .event_store(support::kafka_events(&kafka.bootstrap))
-            .event::<Ticked, _, _>(move |_, _| {
+            .event_handler::<Ticked, _, _>(move |_, _| {
                 let held = Arc::clone(&held);
                 async move {
                     held.acquire().await.unwrap().forget();
@@ -239,7 +239,7 @@ async fn the_segments_follow_a_reassignment() {
     let start = || async {
         builder("svc-rb", &hub.address(), &kafka.bootstrap, &uri, topic)
             .await
-            .event::<Ticked, _, _>(|_, _| async { Ok(()) })
+            .event_handler::<Ticked, _, _>(|_, _| async { Ok(()) })
             .start()
             .await
             .unwrap()

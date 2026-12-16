@@ -97,7 +97,7 @@ async fn exporter(cfg: Config, probe: Arc<Probe>) -> SnodraMessaging {
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .streaming_query::<Export, _, _, _>(move |q, ctx| {
+        .streaming_query_handler::<Export, _, _, _>(move |q, ctx| {
             let probe = Arc::clone(&probe);
             async move {
                 let instance = ctx.message_id.clone();

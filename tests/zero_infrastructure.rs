@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::store::DeadLetterReason;
 use snodra_messaging::testing::InMemoryStores;
 use snodra_messaging::{Event, MessagingError, SendOptions, SnodraMessaging, message_type};
@@ -43,7 +44,7 @@ async fn a_service_runs_on_the_in_memory_stores() {
     let handled: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = Arc::clone(&handled);
     let app = builder
-        .event::<OrderPlaced, _, _>(move |e, ctx| {
+        .event_handler::<OrderPlaced, _, _>(move |e, ctx| {
             let (events, seen) = (events.clone(), Arc::clone(&seen));
             async move {
                 if e.order.starts_with("poison") {
@@ -121,8 +122,11 @@ async fn the_subscription_prefix_names_the_subscriptions() {
         config.events_subscription_prefix = prefix.map(str::to_string);
         let app = stores
             .install(SnodraMessaging::builder(config).await.unwrap())
-            .event::<OrderPlaced, _, _>(|_, _| async { Ok(()) })
-            .event_in::<OrderPlaced, _, _>("billing", |_, _| async { Ok(()) })
+            .event_handler::<OrderPlaced, _, _>(|_, _| async { Ok(()) })
+            .event_handler_with::<OrderPlaced, _, _>(
+                EventOptions::new().processing_group("billing"),
+                |_, _| async { Ok(()) },
+            )
             .start()
             .await
             .unwrap();
@@ -229,7 +233,8 @@ async fn paused_time_moves_the_applications_clock() {
                 |e| Some(e.order.clone()),
                 |s, e, ctx| {
                     s.order = e.order.clone();
-                    ctx.schedule_after(Duration::from_secs(3600), "timeout", None::<&()>)?;
+                    ctx.deadlines()
+                        .schedule(Duration::from_secs(3600), "timeout", None::<&()>)?;
                     Ok(())
                 },
             )
@@ -302,7 +307,7 @@ async fn without_a_hub_a_command_nobody_handles_is_no_handler_at_once() {
     let started = std::time::Instant::now();
     let refused = app
         .commands()
-        .send_command(
+        .send(
             &PlaceOrder {
                 order: "o-1".into(),
             },
@@ -331,8 +336,8 @@ async fn without_a_hub_a_command_nobody_handles_is_no_handler_at_once() {
         .await
         .unwrap();
     let early = builder
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &PlaceOrder {
                 order: "o-2".into(),
             },
@@ -475,15 +480,15 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
                 .await
                 .unwrap(),
         )
-        .command::<Ship, _, _>(move |c, _| {
+        .command_handler::<Ship, _, _>(move |c, _| {
             let seen = Arc::clone(&seen);
             async move {
                 seen.lock().unwrap().push(c.order);
                 Ok(())
             }
         })
-        .query::<Stock, _, _>(|q, _| async move { Ok(q.item.len() as u32) })
-        .shared_query::<Everywhere, _, _>(|_, _| async move { Ok(42) })
+        .query_handler::<Stock, _, _>(|q, _| async move { Ok(q.item.len() as u32) })
+        .shared_query_handler::<Everywhere, _, _>(|_, _| async move { Ok(42) })
         .saga::<Shipping>("zero.Shipping", |saga| {
             saga.start_on::<OrderPlaced>(
                 "order",
@@ -505,7 +510,7 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
         .await
         .unwrap();
     app.commands()
-        .send_command(
+        .send(
             &Ship {
                 order: "direct".into(),
             },
@@ -515,7 +520,7 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
         .unwrap();
     let stock: u32 = app
         .queries()
-        .send_query(
+        .send(
             &Stock {
                 item: "chair".into(),
             },
@@ -526,7 +531,7 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
     assert_eq!(stock, 5);
     let shared: u32 = app
         .queries()
-        .send_query(&Everywhere {}, SendOptions::default())
+        .send(&Everywhere {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(shared, 42, "the instance's own answer");
@@ -551,7 +556,7 @@ async fn with_the_hub_off_own_types_are_answered_in_process() {
     let started = std::time::Instant::now();
     let e = app
         .queries()
-        .send_query(&Nobody {}, SendOptions::default())
+        .send(&Nobody {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -593,15 +598,15 @@ async fn with_the_hub_off_a_gather_a_stream_and_a_subscription_need_a_hub() {
                 .await
                 .unwrap(),
         )
-        .shared_query::<Everywhere, _, _>(move |_, _| {
+        .shared_query_handler::<Everywhere, _, _>(move |_, _| {
             *r1.lock().unwrap() += 1;
             async move { Ok(42) }
         })
-        .streaming_query::<Export, _, _, _>(move |_, _| {
+        .streaming_query_handler::<Export, _, _, _>(move |_, _| {
             *r2.lock().unwrap() += 1;
             async move { Ok(futures::stream::iter([Ok(1u32)])) }
         })
-        .subscription_query::<Watch, _, _>(move |_, _| {
+        .subscription_query_handler::<Watch, _, _>(move |_, _| {
             *r3.lock().unwrap() += 1;
             async move { Ok(1) }
         })
@@ -634,7 +639,7 @@ async fn with_the_hub_off_a_gather_a_stream_and_a_subscription_need_a_hub() {
         .unwrap();
     assert!(needs_hub(&e), "{e:?}");
     let e = app
-        .sender()
+        .queries()
         .subscribe(&Watch {}, SubscriptionOptions::default())
         .await
         .err()

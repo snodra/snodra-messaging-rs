@@ -106,18 +106,23 @@ async fn the_hub_pauses_resets_and_retries_a_processor_with_its_write_token() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("ctl")).await)
         .event_store(support::kafka_events(&kafka.bootstrap))
-        .event_in::<Noted, _, _>("audit", move |e, _| {
-            let (seen, failing) = (Arc::clone(&s), Arc::clone(&f));
-            async move {
-                if *failing.lock().unwrap() && e.note == "bad-1" {
-                    return Err(MessagingError::Storage("handler failed: boom".into()));
+        .event_handler_with::<Noted, _, _>(
+            EventOptions::new().processing_group("audit"),
+            move |e, _| {
+                let (seen, failing) = (Arc::clone(&s), Arc::clone(&f));
+                async move {
+                    if *failing.lock().unwrap() && e.note == "bad-1" {
+                        return Err(MessagingError::Storage("handler failed: boom".into()));
+                    }
+                    seen.lock().unwrap().push(e.note);
+                    Ok(())
                 }
-                seen.lock().unwrap().push(e.note);
-                Ok(())
-            }
-        })
-        .event_with::<Noted, _, _>(
-            EventOptions::new().processor("audit").disallow_replay(),
+            },
+        )
+        .event_handler_with::<Noted, _, _>(
+            EventOptions::new()
+                .processing_group("audit")
+                .disallow_replay(),
             move |e, _| {
                 n.lock().unwrap().push(e.note);
                 async { Ok(()) }

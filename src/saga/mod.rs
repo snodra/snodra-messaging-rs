@@ -25,7 +25,7 @@ pub mod store;
 pub mod testing;
 
 pub use clock::{Clock, ManualClock};
-pub use context::SagaContext;
+pub use context::{Deadlines, Due, SagaContext};
 pub use definition::{SagaDefinition, SagaType};
 pub use failed::{FailureReason, SagaCommandFailed};
 pub use metrics::{EventOutcome, ExternalOutcome, NoopSagaMetrics, SagaMetrics};

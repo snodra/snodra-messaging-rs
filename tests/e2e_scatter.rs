@@ -60,7 +60,7 @@ async fn owner(cfg: Config) -> SnodraMessaging {
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .shared_query::<Find, _, _>(move |q, _| {
+        .shared_query_handler::<Find, _, _>(move |q, _| {
             let service = service.clone();
             async move {
                 tokio::time::sleep(Duration::from_millis(q.delay_ms)).await;
@@ -171,7 +171,7 @@ async fn scatter_over_three_instances_of_two_owners_gets_three_parts_and_unary_r
     for _ in 0..30 {
         let found = c
             .queries()
-            .send_query(&Find { delay_ms: 0 }, SendOptions::default())
+            .send(&Find { delay_ms: 0 }, SendOptions::default())
             .await
             .unwrap();
         services.insert(found.service);

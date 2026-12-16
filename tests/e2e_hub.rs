@@ -76,7 +76,7 @@ async fn start_b(cfg: Config, mongo: &str, kafka: &str) -> SnodraMessaging {
         .event_store(support::kafka_events(kafka));
     let events = builder.events();
     builder
-        .command::<Ping, _, _>(move |p, _ctx| {
+        .command_handler::<Ping, _, _>(move |p, _ctx| {
             let events = events.clone();
             async move {
                 events
@@ -91,7 +91,7 @@ async fn start_b(cfg: Config, mongo: &str, kafka: &str) -> SnodraMessaging {
                 Ok(Pong { echoed: p.text })
             }
         })
-        .command::<Secret, _, _>(|_, _| async move { Ok(()) })
+        .command_handler::<Secret, _, _>(|_, _| async move { Ok(()) })
         .requires::<Secret>(Guard::role("snodra-admin"))
         .start()
         .await
@@ -110,7 +110,7 @@ async fn two_participants_round_trip() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("a")).await)
         .event_store(support::kafka_events(&kafka.bootstrap))
-        .event::<Happened, _, _>(move |e, _ctx| {
+        .event_handler::<Happened, _, _>(move |e, _ctx| {
             let tx = tx.clone();
             async move {
                 tx.send(e).await.unwrap();
@@ -137,7 +137,7 @@ async fn two_participants_round_trip() {
 
     let pong = a
         .commands()
-        .send_command(&Ping { text: "hi".into() }, SendOptions::default())
+        .send(&Ping { text: "hi".into() }, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(
@@ -186,7 +186,7 @@ async fn no_handler_is_reported() {
     assert!(a.await_hub(Duration::from_secs(15)).await);
     let err = a
         .commands()
-        .send_command(&Nobody {}, SendOptions::default())
+        .send(&Nobody {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -227,7 +227,7 @@ async fn permission_denied_with_signed_token() {
 
     let anonymous = a
         .commands()
-        .send_command(&Secret {}, SendOptions::default())
+        .send(&Secret {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -243,7 +243,7 @@ async fn permission_denied_with_signed_token() {
     );
     let denied = a
         .commands()
-        .send_command(
+        .send(
             &Secret {},
             SendOptions {
                 authorization: Some(format!("Bearer {user}")),
@@ -264,7 +264,7 @@ async fn permission_denied_with_signed_token() {
         support::now() + 300,
     );
     a.commands()
-        .send_command(
+        .send(
             &Secret {},
             SendOptions {
                 authorization: Some(format!("Bearer {admin}")),
@@ -284,7 +284,7 @@ async fn permission_denied_with_signed_token() {
     );
     let rejected = a
         .commands()
-        .send_command(
+        .send(
             &Secret {},
             SendOptions {
                 authorization: Some(format!("Bearer {forged}")),
@@ -315,7 +315,7 @@ async fn send_before_connected_is_hub_unavailable() {
         .expect("start does not wait for the hub");
     let err = a
         .commands()
-        .send_command(&Nobody {}, SendOptions::default())
+        .send(&Nobody {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(matches!(err, MessagingError::HubUnavailable(_)), "{err:?}");
@@ -343,7 +343,7 @@ async fn reconnects_after_hub_restart() {
     let b = SnodraMessaging::builder(cfg_b)
         .await
         .unwrap()
-        .command::<Nobody, _, _>(|_, _| async move { Ok(()) })
+        .command_handler::<Nobody, _, _>(|_, _| async move { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -351,16 +351,14 @@ async fn reconnects_after_hub_restart() {
         a.await_hub(Duration::from_secs(15)).await && b.await_hub(Duration::from_secs(15)).await
     );
     a.commands()
-        .send_command(&Nobody {}, SendOptions::default())
+        .send(&Nobody {}, SendOptions::default())
         .await
         .unwrap();
 
     hub.container.stop_with_timeout(None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(matches!(
-        a.commands()
-            .send_command(&Nobody {}, SendOptions::default())
-            .await,
+        a.commands().send(&Nobody {}, SendOptions::default()).await,
         Err(MessagingError::HubUnavailable(_))
     ));
     hub.container.start().await.unwrap();
@@ -371,11 +369,7 @@ async fn reconnects_after_hub_restart() {
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        match a
-            .commands()
-            .send_command(&Nobody {}, SendOptions::default())
-            .await
-        {
+        match a.commands().send(&Nobody {}, SendOptions::default()).await {
             Ok(()) => break,
             Err(e) if tokio::time::Instant::now() < deadline => {
                 eprintln!("retrying after {e}");
@@ -441,7 +435,7 @@ async fn shutdown_fails_outgoing_requests_in_flight_with_hub_connection_lost() {
     let b = SnodraMessaging::builder(cfg_b)
         .await
         .unwrap()
-        .command::<Stall, _, _>(move |_, _| {
+        .command_handler::<Stall, _, _>(move |_, _| {
             let (s, r) = (Arc::clone(&s), Arc::clone(&r));
             async move {
                 s.notify_one();
@@ -464,7 +458,8 @@ async fn shutdown_fails_outgoing_requests_in_flight_with_hub_connection_lost() {
 
     let call = tokio::spawn(async move {
         sender
-            .send_command(
+            .commands()
+            .send(
                 &Stall {},
                 SendOptions {
                     timeout: Some(Duration::from_secs(30)),
@@ -517,8 +512,8 @@ async fn drain_instance(
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .command::<Who, _, _>(move |_, _| async move { Ok(name.to_string()) })
-        .command::<Drain, _, _>(move |_, _| {
+        .command_handler::<Who, _, _>(move |_, _| async move { Ok(name.to_string()) })
+        .command_handler::<Drain, _, _>(move |_, _| {
             let gate = gate.clone();
             async move {
                 if let Some((started, open)) = gate {
@@ -567,7 +562,7 @@ async fn graceful_shutdown_hands_queued_requests_to_another_instance_at_once() {
     let mut key = None;
     for i in 0..200 {
         let k = format!("k-{i}");
-        if sender.send_command(&Who {}, keyed(&k)).await.unwrap() == "a" {
+        if sender.commands().send(&Who {}, keyed(&k)).await.unwrap() == "a" {
             key = Some(k);
             break;
         }
@@ -577,7 +572,7 @@ async fn graceful_shutdown_hands_queued_requests_to_another_instance_at_once() {
     // The first takes A's only permit and waits at the gate; the next two queue at the hub for A.
     let call = |key: String| {
         let sender = sender.clone();
-        tokio::spawn(async move { sender.send_command(&Drain {}, keyed(&key)).await })
+        tokio::spawn(async move { sender.commands().send(&Drain {}, keyed(&key)).await })
     };
     let first = call(key.clone());
     tokio::time::timeout(Duration::from_secs(5), started.notified())

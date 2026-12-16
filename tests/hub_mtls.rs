@@ -810,7 +810,10 @@ async fn a_trickle_of_requests_sees_no_failure_while_the_hubs_roll_over() {
         tokio::spawn(async move {
             while running.load(std::sync::atomic::Ordering::SeqCst) {
                 // A reply from the hub, decoded: the answer itself, not only no error.
-                let answer = sender.send_command(&Ping {}, SendOptions::default()).await;
+                let answer = sender
+                    .commands()
+                    .send(&Ping {}, SendOptions::default())
+                    .await;
                 last_ok.store(answer.is_ok(), std::sync::atomic::Ordering::SeqCst);
                 if let Err(e) = answer {
                     failures.lock().unwrap().push(e.to_string());
@@ -1099,7 +1102,10 @@ async fn with_one_hub_the_roll_has_a_short_gap_that_a_retry_policy_covers() {
         );
         tokio::spawn(async move {
             while running.load(std::sync::atomic::Ordering::SeqCst) {
-                let answer = sender.send_command(&Ping {}, SendOptions::default()).await;
+                let answer = sender
+                    .commands()
+                    .send(&Ping {}, SendOptions::default())
+                    .await;
                 last_ok.store(answer.is_ok(), std::sync::atomic::Ordering::SeqCst);
                 if let Err(e) = answer {
                     failures.lock().unwrap().push(e.to_string());
@@ -1193,7 +1199,8 @@ async fn a_reply_that_arrives_while_the_stream_is_closing_for_the_roll_reaches_i
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
-            .send_command(
+            .commands()
+            .send(
                 &Ping {},
                 SendOptions {
                     timeout: Some(Duration::from_secs(30)),
@@ -1251,7 +1258,8 @@ async fn a_send_during_a_single_hub_roll_waits_for_the_new_stream_instead_of_fai
     let started = Instant::now();
     // The default retry policy (none): the call itself waits for the new stream.
     c.sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 timeout: Some(Duration::from_secs(10)),
@@ -1293,7 +1301,8 @@ async fn a_send_stops_waiting_for_the_roll_at_its_own_deadline() {
     let started = Instant::now();
     let err = c
         .sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 timeout: Some(Duration::from_millis(300)),
@@ -1330,7 +1339,7 @@ impl SubscriptionQuery for Prices {
 async fn price_owner(w: &World) -> Arc<HubPool> {
     let (tls, _) = w.issue("owner", &ClientSpec::service("owner"));
     let mut registry = HandlerRegistry::new();
-    registry.subscription_query::<Prices, _, _>(|_, _| async move { Ok(Quote {}) });
+    registry.subscription_query_handler::<Prices, _, _>(|_, _| async move { Ok(Quote {}) });
     let (tx, mut rx) = mpsc::channel::<Inbound>(64);
     let pool = HubPool::new(
         settings(w.hub.address(), tls),
@@ -1382,6 +1391,7 @@ async fn the_drain_does_not_wait_for_the_subscriptions_this_instance_consumes() 
     // An open subscription: it ends only when its owner completes it, which is not going to happen.
     let subscription = c
         .sender
+        .queries()
         .subscribe(&Prices {}, SubscriptionOptions::default())
         .await
         .expect("subscribed");

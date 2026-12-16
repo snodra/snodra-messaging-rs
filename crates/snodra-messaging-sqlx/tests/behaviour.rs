@@ -1105,7 +1105,7 @@ async fn postgres_a_handler_that_ignores_a_failed_statement_is_not_acknowledged(
         .unwrap()
         .store(Arc::new(store))
         .event_store(Arc::new(stores.event_store().clone()))
-        .event::<Placed, _, _>(move |placed, ctx| {
+        .event_handler::<Placed, _, _>(move |placed, ctx| {
             let counted = Arc::clone(&counted);
             async move {
                 let attempt = counted.fetch_add(1, Ordering::SeqCst) + 1;

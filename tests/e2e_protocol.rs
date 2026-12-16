@@ -165,14 +165,16 @@ async fn the_ack_carries_the_configured_values_and_type_overrides_apply() {
 
     // No timeout chosen: proto.Fast gets the hub default (5 s) and its 2 s handler makes it.
     a.sender
-        .send_command(&Fast {}, SendOptions::default())
+        .commands()
+        .send(&Fast {}, SendOptions::default())
         .await
         .expect("2 s handler within the 5 s default");
     // proto.Slow gets its 1.5 s override from the hub: TIMEOUT from the hub after ~1.5 s.
     let started = Instant::now();
     let err = a
         .sender
-        .send_command(&Slow {}, SendOptions::default())
+        .commands()
+        .send(&Slow {}, SendOptions::default())
         .await
         .unwrap_err();
     let took = started.elapsed();
@@ -216,7 +218,8 @@ async fn a_lost_request_is_connection_lost_and_an_unsent_one_is_unavailable() {
         let sender = Arc::clone(&a.sender);
         async move {
             sender
-                .send_command(
+                .commands()
+                .send(
                     &Hang {},
                     SendOptions {
                         timeout: Some(Duration::from_secs(30)),
@@ -245,7 +248,8 @@ async fn a_lost_request_is_connection_lost_and_an_unsent_one_is_unavailable() {
 
     let never_sent = a
         .sender
-        .send_command(&Fast {}, SendOptions::default())
+        .commands()
+        .send(&Fast {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -289,7 +293,8 @@ async fn reconnects_within_the_backoff_cap_after_a_hub_restart() {
         "re-registered only after {took:?}"
     );
     a.sender
-        .send_command(&Fast {}, SendOptions::default())
+        .commands()
+        .send(&Fast {}, SendOptions::default())
         .await
         .expect("round trip after the restart");
     a.shutdown().await;
@@ -679,7 +684,11 @@ async fn a_slow_handler_with_one_permit_turns_into_latency_not_timeouts() {
     let calls: Vec<_> = (0..5)
         .map(|_| {
             let s = Arc::clone(&a.peer.sender);
-            tokio::spawn(async move { s.send_command(&FlowSlow {}, SendOptions::default()).await })
+            tokio::spawn(async move {
+                s.commands()
+                    .send(&FlowSlow {}, SendOptions::default())
+                    .await
+            })
         })
         .collect();
     // While they wait, the hub shows the instance's permits and its queue.
@@ -726,7 +735,11 @@ async fn a_single_permit_goes_back_at_once_so_a_burst_is_not_paced_by_the_timer(
     let calls: Vec<_> = (0..100)
         .map(|_| {
             let s = Arc::clone(&a.peer.sender);
-            tokio::spawn(async move { s.send_command(&FlowZero {}, SendOptions::default()).await })
+            tokio::spawn(async move {
+                s.commands()
+                    .send(&FlowZero {}, SendOptions::default())
+                    .await
+            })
         })
         .collect();
     for c in calls {
@@ -753,7 +766,11 @@ async fn a_full_queue_is_handler_busy_and_a_retried_command_gets_through() {
     let a = flow_peer(&hub.address, "flow-a", false, 256, no_retry()).await;
     let gated = || {
         let s = Arc::clone(&a.peer.sender);
-        tokio::spawn(async move { s.send_command(&FlowGate {}, SendOptions::default()).await })
+        tokio::spawn(async move {
+            s.commands()
+                .send(&FlowGate {}, SendOptions::default())
+                .await
+        })
     };
     let rec = || FlowRec {
         label: "after-busy".into(),
@@ -767,7 +784,8 @@ async fn a_full_queue_is_handler_busy_and_a_retried_command_gets_through() {
     let busy = a
         .peer
         .sender
-        .send_command(
+        .commands()
+        .send(
             &rec(),
             SendOptions {
                 retry: Some(RetryPolicy::NONE),
@@ -784,19 +802,20 @@ async fn a_full_queue_is_handler_busy_and_a_retried_command_gets_through() {
         let s = Arc::clone(&a.peer.sender);
         let command = rec();
         tokio::spawn(async move {
-            s.send_command(
-                &command,
-                SendOptions {
-                    timeout: Some(Duration::from_secs(10)),
-                    retry: Some(RetryPolicy {
-                        max_attempts: 10,
-                        initial_backoff: Duration::from_millis(200),
-                        ..RetryPolicy::default()
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await
+            s.commands()
+                .send(
+                    &command,
+                    SendOptions {
+                        timeout: Some(Duration::from_secs(10)),
+                        retry: Some(RetryPolicy {
+                            max_attempts: 10,
+                            initial_backoff: Duration::from_millis(200),
+                            ..RetryPolicy::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
         })
     };
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -839,14 +858,14 @@ async fn retry_never_repeats_a_handler_error_or_a_timed_out_command() {
         ..Default::default()
     };
 
-    let failed = a.peer.sender.send_command(&FlowFail {}, budget()).await;
+    let failed = a.peer.sender.commands().send(&FlowFail {}, budget()).await;
     assert!(
         matches!(failed, Err(MessagingError::RemoteHandler { ref message, .. }) if message == "handler failed"),
         "{failed:?}"
     );
 
     let started = Instant::now();
-    let timed_out = a.peer.sender.send_command(&FlowHang {}, budget()).await;
+    let timed_out = a.peer.sender.commands().send(&FlowHang {}, budget()).await;
     assert!(
         matches!(timed_out, Err(MessagingError::Timeout(ref t)) if t == "flow.Hang"),
         "{timed_out:?}"
@@ -857,7 +876,12 @@ async fn retry_never_repeats_a_handler_error_or_a_timed_out_command() {
         started.elapsed()
     );
 
-    let query = a.peer.sender.send_query(&FlowHangQuery {}, budget()).await;
+    let query = a
+        .peer
+        .sender
+        .queries()
+        .send(&FlowHangQuery {}, budget())
+        .await;
     assert!(
         matches!(query, Err(MessagingError::Timeout(_))),
         "{query:?}"
@@ -885,7 +909,11 @@ async fn queued_requests_are_served_by_priority() {
     // B's only permit is taken by a request that waits for the gate.
     let blocker = {
         let s = Arc::clone(&a.peer.sender);
-        tokio::spawn(async move { s.send_command(&FlowGate {}, SendOptions::default()).await })
+        tokio::spawn(async move {
+            s.commands()
+                .send(&FlowGate {}, SendOptions::default())
+                .await
+        })
     };
     b.handled_at_least(1).await;
     // Three more queue at the hub, in this arrival order: low, low, high.
@@ -903,7 +931,7 @@ async fn queued_requests_are_served_by_priority() {
                 priority: Some(priority),
                 ..Default::default()
             };
-            s.send_command(&command, opts).await
+            s.commands().send(&command, opts).await
         }));
         await_queued(&hub, "flow-b", n as u64 + 1).await;
     }
@@ -970,7 +998,8 @@ async fn a_single_target_pool_reports_its_status_to_the_hub() {
     assert!(pool.await_registered(Duration::from_secs(15)).await);
     assert_eq!(pool.hub_ids(), ["status-hub"]);
     sender
-        .send_command(&Fast {}, SendOptions::default())
+        .commands()
+        .send(&Fast {}, SendOptions::default())
         .await
         .expect("round trip through the single hub");
     tokio::time::sleep(Duration::from_millis(600)).await;

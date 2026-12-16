@@ -108,7 +108,7 @@ type Seen = Arc<Mutex<Vec<(MessageContext, Vec<u8>)>>>;
 fn registry(seen: &Seen) -> HandlerRegistry {
     let mut registry = HandlerRegistry::new();
     let seen = Arc::clone(seen);
-    registry.command::<Ping, _, _>(move |ping, ctx| {
+    registry.command_handler::<Ping, _, _>(move |ping, ctx| {
         let seen = Arc::clone(&seen);
         async move {
             seen.lock()
@@ -131,7 +131,8 @@ async fn headers_reach_a_remote_handler() {
     let sender = sender(&hub, quick()).await;
 
     sender
-        .send_command(&Ping { text: "x".into() }, with_headers())
+        .commands()
+        .send(&Ping { text: "x".into() }, with_headers())
         .await
         .unwrap();
 
@@ -205,7 +206,8 @@ async fn a_reserved_header_is_refused() {
             ..Default::default()
         };
         let err = sender
-            .send_command(&Ping { text: "x".into() }, options.clone())
+            .commands()
+            .send(&Ping { text: "x".into() }, options.clone())
             .await
             .unwrap_err();
         assert!(
@@ -754,7 +756,7 @@ fn the_retry_taxonomy_names_every_failure() {
 #[tokio::test]
 async fn a_local_handler_that_fails_or_cannot_read_the_payload_is_a_permanent_failure() {
     let mut failing = HandlerRegistry::new();
-    failing.command::<Ping, _, _>(|_, _| async {
+    failing.command_handler::<Ping, _, _>(|_, _| async {
         Err::<(), _>(MessagingError::InvalidMessage("printer on fire".into()))
     });
     let local = LocalRawCommandSender::new(Arc::new(failing));
@@ -788,7 +790,7 @@ async fn a_local_handler_that_fails_or_cannot_read_the_payload_is_a_permanent_fa
     );
 
     let mut panicking = HandlerRegistry::new();
-    panicking.command::<Ping, _, _>(|_, _| async { panic!("boom") });
+    panicking.command_handler::<Ping, _, _>(|_, _| async { panic!("boom") });
     let outcome = LocalRawCommandSender::new(Arc::new(panicking))
         .send_raw(
             "t.Ping",

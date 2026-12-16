@@ -172,7 +172,7 @@ async fn control_action_without_capability_is_unsupported() {
         .unwrap()
         .store(Arc::new(store.clone()))
         .event_store(Arc::new(events.clone()))
-        .event::<Noted, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Noted, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();

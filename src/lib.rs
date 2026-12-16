@@ -45,6 +45,7 @@ pub use error::MessagingError;
 /// [`Subscription`] here is an open subscription query to the hub ([`hub::Subscription`]); a
 /// processor's subscription on the event store is [`event_store::Subscription`].
 pub use hub::Subscription;
+pub use hub::{CommandBus, QueryBus};
 pub use hub::{EventContext, QueryUpdateEmitter, SendOptions, StreamOptions, SubscriptionOptions};
 pub use identity::{Guard, Identity};
 pub use retry::RetryPolicy;

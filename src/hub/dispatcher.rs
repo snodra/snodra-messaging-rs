@@ -426,13 +426,13 @@ impl Dispatcher {
     ) -> Result<Vec<u8>, MessagingError> {
         let identity = self.identity(&req).await?;
         let handler = match kind(&req)? {
-            RequestKind::Command => self.registry.command_handler(&req.r#type).cloned(),
-            _ => match self.registry.query_handler(&req.r#type) {
+            RequestKind::Command => self.registry.command_handler_for(&req.r#type).cloned(),
+            _ => match self.registry.query_handler_for(&req.r#type) {
                 Some(handler) => Some(handler.clone()),
                 // The caller used the wrong mode: not retryable, unlike NO_HANDLER.
-                None if self.registry.stream_handler(&req.r#type).is_some() => {
+                None if self.registry.stream_handler_for(&req.r#type).is_some() => {
                     return Err(MessagingError::InvalidMessage(format!(
-                        "{} is a streaming query: send it with Sender::stream (mode STREAMING)",
+                        "{} is a streaming query: send it with QueryBus::stream (mode STREAMING)",
                         req.r#type
                     )));
                 }
@@ -444,11 +444,11 @@ impl Dispatcher {
                 // sent by a raw client would have its target `<id>#0` answered with the initial
                 // result. Only raw clients can hit it: the typed APIs never gather a
                 // subscription type.
-                None => match self.registry.subscription_handler(&req.r#type) {
+                None => match self.registry.subscription_handler_for(&req.r#type) {
                     Some(handler) if req.id.ends_with("#0") => Some(handler.initial.clone()),
                     Some(_) => {
                         return Err(MessagingError::InvalidMessage(format!(
-                            "{} is a subscription query: send it with Sender::subscribe (mode SUBSCRIPTION)",
+                            "{} is a subscription query: send it with QueryBus::subscribe (mode SUBSCRIPTION)",
                             req.r#type
                         )));
                     }
@@ -555,7 +555,7 @@ impl Dispatcher {
             Some(Refused::AlreadyOpen) => return flawed(Flaw::AlreadyOpen),
             None => {}
         }
-        let handler = match self.subscription_handler(req) {
+        let handler = match self.subscription_handler_for(req) {
             Ok(handler) => handler,
             Err(e) => return flawed(Flaw::Lookup(e)),
         };
@@ -583,19 +583,19 @@ impl Dispatcher {
     /// kind: `INVALID_REQUEST` when the type's handler answers another mode (a unary or streaming
     /// handler: the sender used the wrong call, which no retry fixes), and `INVALID_REQUEST` too
     /// for a type with no subscription handler here (a command, or not served at all).
-    fn subscription_handler(
+    fn subscription_handler_for(
         &self,
         req: &proto::Request,
     ) -> Result<SubscriptionHandler, MessagingError> {
         let type_name = &req.r#type;
-        match self.registry.subscription_handler(type_name) {
+        match self.registry.subscription_handler_for(type_name) {
             Some(handler) => Ok(handler.clone()),
-            None if self.registry.query_handler(type_name).is_some() => {
+            None if self.registry.query_handler_for(type_name).is_some() => {
                 Err(MessagingError::InvalidMessage(format!(
                     "{type_name} is not a subscription query handler (it answers mode UNARY)"
                 )))
             }
-            None if self.registry.stream_handler(type_name).is_some() => {
+            None if self.registry.stream_handler_for(type_name).is_some() => {
                 Err(MessagingError::InvalidMessage(format!(
                     "{type_name} is not a subscription query handler (it answers mode STREAMING)"
                 )))
@@ -670,7 +670,7 @@ impl Dispatcher {
             // A rule that reads the query gets it decoded (it decoded when it was registered).
             let query = match (
                 guard.message_type(),
-                self.registry.subscription_handler(&ctx.type_name),
+                self.registry.subscription_handler_for(&ctx.type_name),
             ) {
                 (Some(_), Some(handler)) => Some(
                     (handler.decode)(&payload).map_err(|e| invocation_error(&ctx.type_name, e))?,
@@ -808,15 +808,15 @@ impl Dispatcher {
     ) -> Result<(OwnedSemaphorePermit, MessageContext, ItemStream), MessagingError> {
         let identity = self.identity(&req).await?;
         let type_name = &req.r#type;
-        let handler = match self.registry.stream_handler(type_name) {
+        let handler = match self.registry.stream_handler_for(type_name) {
             Some(handler) => handler.clone(),
             // The caller used the wrong mode: not retryable, unlike NO_HANDLER.
-            None if self.registry.query_handler(type_name).is_some() => {
+            None if self.registry.query_handler_for(type_name).is_some() => {
                 return Err(MessagingError::InvalidMessage(format!(
                     "{type_name} is not a streaming query handler (it answers mode UNARY)"
                 )));
             }
-            None if self.registry.subscription_handler(type_name).is_some() => {
+            None if self.registry.subscription_handler_for(type_name).is_some() => {
                 return Err(MessagingError::InvalidMessage(format!(
                     "{type_name} is not a streaming query handler (it answers mode SUBSCRIPTION)"
                 )));

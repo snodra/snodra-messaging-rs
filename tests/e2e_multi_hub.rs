@@ -68,7 +68,7 @@ async fn worker(cfg: Config) -> SnodraMessaging {
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .command::<Work, _, _>(|_, _| async move {
+        .command_handler::<Work, _, _>(|_, _| async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
             Ok(())
         })
@@ -182,7 +182,7 @@ async fn both_hubs_list_the_instance_with_both_ids_and_share_unkeyed_requests() 
 
     for _ in 0..50 {
         a.commands()
-            .send_command(&Work {}, SendOptions::default())
+            .send(&Work {}, SendOptions::default())
             .await
             .expect("round trip over one of the hubs");
     }
@@ -226,7 +226,7 @@ async fn a_hub_stopped_mid_traffic_fails_over_and_is_rejoined_after_its_restart(
                         timeout: Some(timeout),
                         ..Default::default()
                     };
-                    let result = a.commands().send_command(&Work {}, opts).await;
+                    let result = a.commands().send(&Work {}, opts).await;
                     results.push((started, t0.elapsed() - started, result));
                     done.fetch_add(1, Ordering::SeqCst);
                 }
@@ -305,7 +305,7 @@ async fn a_hub_stopped_mid_traffic_fails_over_and_is_rejoined_after_its_restart(
     let before = traffic(&h2, "e2e.Work").await;
     for _ in 0..10 {
         a.commands()
-            .send_command(&Work {}, SendOptions::default())
+            .send(&Work {}, SendOptions::default())
             .await
             .expect("round trip after the restart");
     }
@@ -416,7 +416,7 @@ async fn one_hub_reached_through_two_targets_keeps_the_instance_registered() {
             started.elapsed()
         );
         a.commands()
-            .send_command(&Work {}, SendOptions::default())
+            .send(&Work {}, SendOptions::default())
             .await
             .expect("round trip while the instance stays registered");
         polls += 1;

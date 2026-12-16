@@ -152,7 +152,7 @@ use snodra_messaging::{Config, MessagingError, SnodraMessaging};
 # async fn run() -> Result<(), MessagingError> {
 let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
-    .command::<PlaceOrder, _, _>(|order, _ctx| async move { Ok(order.id) })
+    .command_handler::<PlaceOrder, _, _>(|order, _ctx| async move { Ok(order.id) })
     .start() // registers with every hub in the background
     .await?;
 app.await_hub(std::time::Duration::from_secs(30)).await;
@@ -180,7 +180,7 @@ use snodra_messaging::{Config, Guard, MessagingError, SnodraMessaging};
 // A guard needs a JWKS to verify the caller's token: SNODRA_JWKS_URL and SNODRA_ISSUER.
 let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
-    .command::<CancelOrder, _, _>(|command, _ctx| async move {
+    .command_handler::<CancelOrder, _, _>(|command, _ctx| async move {
         if command.shipped {
             return Err(MessagingError::handler_failed("the order is already shipped"));
         }
@@ -197,8 +197,9 @@ app.await_registered(Duration::from_secs(30)).await?; // Ok(false) at the timeou
 ```
 
 Settings come from the environment (`SNODRA_*`, and `SNODRA_SERVER_*` for the hub client) with
-`Config::from_env()`. Sending is `app.commands().send_command(&command, SendOptions::default())` and
-`app.queries().send_query(&query, options)`; inside a handler the caller's correlation id and token are forwarded.
+`Config::from_env()`. Sending is `app.commands().send(&command, SendOptions::default())` and
+`app.queries().send(&query, options)` (`scatter_gather`, `scatter_gather_stream`, `stream` and `subscribe` too); inside
+a handler the caller's correlation id and token are forwarded.
 
 ## An event
 
@@ -212,6 +213,7 @@ SQL message store (`snodra-messaging-sqlx`, PostgreSQL here: `$1` is `?` on MySQ
 # use snodra_messaging::event_store::EventStore;
 # use snodra_messaging::store::MessageStore;
 # use snodra_messaging::{Command, Config, Event, MessageSchema, MessagingError, SnodraMessaging, message_type};
+# use snodra_messaging::processors::EventOptions;
 # use snodra_messaging_sqlx::{SqlxStore, SqlxTxExt};
 # use sqlx::Postgres;
 # #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
@@ -234,7 +236,7 @@ let bus = builder.events();
 let txs = store.tx();
 let app = builder
     .store(Arc::new(store)) // the outbox and the processed-event markers
-    .command::<PlaceOrder, _, _>(move |order, _ctx| {
+    .command_handler::<PlaceOrder, _, _>(move |order, _ctx| {
         let (bus, txs) = (bus.clone(), Arc::clone(&txs));
         async move {
             // One transaction: the service's own row and the outbox entry commit together.
@@ -263,7 +265,7 @@ let app = builder
         }
     })
     // In this service or any other: the handler's writes and its marker commit together.
-    .event_in::<OrderPlaced, _, _>("orders", |placed, ctx| async move {
+    .event_handler_with::<OrderPlaced, _, _>(EventOptions::new().processing_group("orders"), |placed, ctx| async move {
         let mut tx = ctx.tx.lock().await;
         sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1")
             .bind(&placed.id)
@@ -280,8 +282,8 @@ let app = builder
 
 The relay in every instance publishes what the outbox holds, at least once; a redelivered event finds its
 `processor:orders:<eventId>` marker and is skipped. The key is the order key: events with one key reach a processor
-in publish order. A handler registered with `.event` instead of `.event_in` runs in the `default` processor, with the
-sagas. `EventBus::publish(&event, key)` appends outside any transaction, and an event handler publishes in its own
+in publish order. A handler registered with `.event_handler` instead, without a processing group, runs in the
+`default` processor, with the sagas. `EventBus::publish(&event, key)` appends outside any transaction, and an event handler publishes in its own
 with `events.publish_in(&event, key, &mut *ctx.tx.lock().await)`.
 
 The service's own code works the dead letters and the pause as the hub's dashboard does: in mode `collection`,

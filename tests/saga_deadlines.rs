@@ -71,7 +71,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
             |e| Some(e.order_id.clone()),
             |s, e, ctx| {
                 s.order_id = Some(e.order_id.clone());
-                s.timeout_deadline = Some(ctx.schedule_after(
+                s.timeout_deadline = Some(ctx.deadlines().schedule(
                     Duration::from_secs(e.seconds),
                     "charge-timeout",
                     Some(&TimeoutPayload {
@@ -85,7 +85,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
             "orderId",
             |e| Some(e.order_id.clone()),
             |_, e, ctx| {
-                ctx.schedule_after(
+                ctx.deadlines().schedule(
                     Duration::from_secs(e.seconds),
                     &e.name,
                     Some(&TimeoutPayload {
@@ -100,7 +100,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
             |e| Some(e.order_id.clone()),
             |s, _, ctx| {
                 if let Some(id) = &s.timeout_deadline {
-                    ctx.cancel(id);
+                    ctx.deadlines().cancel(id);
                 }
                 Ok(())
             },
@@ -109,7 +109,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
             "orderId",
             |e| Some(e.order_id.clone()),
             |_, e, ctx| {
-                ctx.cancel_all(&e.name);
+                ctx.deadlines().cancel_all(&e.name);
                 Ok(())
             },
         )

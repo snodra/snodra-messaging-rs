@@ -140,7 +140,7 @@ fn only_a_valid_w3c_traceparent_is_forwarded() {
 
 fn registry_with_happened() -> HandlerRegistry {
     let mut r = HandlerRegistry::new();
-    r.event::<Happened, _, _>(|_, _| async move { Ok(()) });
+    r.event_handler::<Happened, _, _>(|_, _| async move { Ok(()) });
     r
 }
 

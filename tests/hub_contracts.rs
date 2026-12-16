@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use snodra_messaging::hub::{HandlerRegistry, contracts_of};
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::proto::{self, ContractKind};
 use snodra_messaging::testing::InMemoryStores;
 use snodra_messaging::{
@@ -172,24 +173,24 @@ async fn started(hub: &FakeHub, service: &str) -> SnodraMessaging {
     cfg.hub_enabled = true;
     stores
         .install(SnodraMessaging::builder(cfg).await.unwrap())
-        .command::<Place, _, _>(|_, _| async {
+        .command_handler::<Place, _, _>(|_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
         })
-        .query::<Find, _, _>(|_, _| async { Ok(None) })
-        .shared_query::<FindShared, _, _>(|_, _| async { Ok(vec![]) })
-        .streaming_query::<Rows, _, _, _>(|_, _| async {
+        .query_handler::<Find, _, _>(|_, _| async { Ok(None) })
+        .shared_query_handler::<FindShared, _, _>(|_, _| async { Ok(vec![]) })
+        .streaming_query_handler::<Rows, _, _, _>(|_, _| async {
             Ok(tokio_stream::empty::<Result<Placed, MessagingError>>())
         })
-        .subscription_query::<Watch, _, _>(|_, _| async {
+        .subscription_query_handler::<Watch, _, _>(|_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
         })
-        .shared_subscription_query::<WatchShared, _, _>(|_, _| async { Ok(vec![]) })
-        .command::<Ping, _, _>(|_, _| async { Ok(()) })
-        .event::<Paid, _, _>(|_, _| async { Ok(()) })
+        .shared_subscription_query_handler::<WatchShared, _, _>(|_, _| async { Ok(vec![]) })
+        .command_handler::<Ping, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Paid, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap()
@@ -335,7 +336,7 @@ impl Command for Raw {
 #[test]
 fn a_payload_override_alone_sets_the_flag() {
     let mut r = HandlerRegistry::new();
-    r.command::<Raw, _, _>(|_, _| async { Ok(()) });
+    r.command_handler::<Raw, _, _>(|_, _| async { Ok(()) });
     let declared = contracts_of(&r, &BTreeMap::new(), &[]).unwrap();
     assert!(declared.contracts[0].schema_override);
     assert_eq!(
@@ -357,7 +358,7 @@ async fn an_idempotent_command_declares_its_contract() {
                 .await
                 .unwrap(),
         )
-        .idempotent_command::<Place, _, _>(IdempotencyKey::default(), false, |_, _| async {
+        .idempotent_command_handler::<Place, _, _>(IdempotencyKey::default(), false, |_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
@@ -392,8 +393,11 @@ async fn consumed_events_and_saga_events_carry_event_contracts() {
                 .await
                 .unwrap(),
         )
-        .event::<Paid, _, _>(|_, _| async { Ok(()) })
-        .event_in::<TickOne, _, _>("projections", |_, _| async { Ok(()) })
+        .event_handler::<Paid, _, _>(|_, _| async { Ok(()) })
+        .event_handler_with::<TickOne, _, _>(
+            EventOptions::new().processing_group("projections"),
+            |_, _| async { Ok(()) },
+        )
         .saga::<Fulfilment>("fulfilment", |d| {
             d.start_on::<SagaStarted>(
                 "orderId",
@@ -404,7 +408,7 @@ async fn consumed_events_and_saga_events_carry_event_contracts() {
                 },
             )
         })
-        .command::<Place, _, _>(|_, _| async {
+        .command_handler::<Place, _, _>(|_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
@@ -440,7 +444,7 @@ async fn a_service_that_only_publishes_an_event_type_declares_nothing_for_it() {
                 .await
                 .unwrap(),
         )
-        .command::<Place, _, _>(|_, _| async {
+        .command_handler::<Place, _, _>(|_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
@@ -480,8 +484,11 @@ async fn the_saga_failure_notice_is_never_declared_as_an_event_contract() {
             d.start_on::<SagaStarted>("orderId", |e| Some(e.order_id.clone()), |_, _, _| Ok(()))
                 .on_command_failed(|_, _, _| Ok(()))
         })
-        .event::<snodra_messaging::SagaCommandFailed, _, _>(|_, _| async { Ok(()) })
-        .event_in::<snodra_messaging::SagaCommandFailed, _, _>("audit", |_, _| async { Ok(()) })
+        .event_handler::<snodra_messaging::SagaCommandFailed, _, _>(|_, _| async { Ok(()) })
+        .event_handler_with::<snodra_messaging::SagaCommandFailed, _, _>(
+            EventOptions::new().processing_group("audit"),
+            |_, _| async { Ok(()) },
+        )
         .start()
         .await
         .unwrap();
@@ -511,9 +518,15 @@ async fn two_handlers_of_one_event_type_that_agree_declare_it_once() {
                 .await
                 .unwrap(),
         )
-        .event::<TickOne, _, _>(|_, _| async { Ok(()) })
-        .event_in::<TickSame, _, _>("projections", |_, _| async { Ok(()) })
-        .event_in::<TickOne, _, _>("audit", |_, _| async { Ok(()) })
+        .event_handler::<TickOne, _, _>(|_, _| async { Ok(()) })
+        .event_handler_with::<TickSame, _, _>(
+            EventOptions::new().processing_group("projections"),
+            |_, _| async { Ok(()) },
+        )
+        .event_handler_with::<TickOne, _, _>(
+            EventOptions::new().processing_group("audit"),
+            |_, _| async { Ok(()) },
+        )
         .start()
         .await
         .unwrap();
@@ -552,8 +565,11 @@ type SnodraMessaging_builder = snodra_messaging::SnodraMessagingBuilder;
 #[tokio::test]
 async fn two_handlers_of_one_event_type_with_different_versions_fail_start_naming_both() {
     let (text, streams) = start_error(|b| {
-        b.event::<TickOne, _, _>(|_, _| async { Ok(()) })
-            .event_in::<TickTwo, _, _>("projections", |_, _| async { Ok(()) })
+        b.event_handler::<TickOne, _, _>(|_, _| async { Ok(()) })
+            .event_handler_with::<TickTwo, _, _>(
+                EventOptions::new().processing_group("projections"),
+                |_, _| async { Ok(()) },
+            )
     })
     .await;
     assert!(
@@ -570,8 +586,11 @@ async fn two_handlers_of_one_event_type_with_different_versions_fail_start_namin
 #[tokio::test]
 async fn two_handlers_of_one_event_type_with_different_schemas_fail_start() {
     let (text, streams) = start_error(|b| {
-        b.event::<TickOne, _, _>(|_, _| async { Ok(()) })
-            .event_in::<TickWider, _, _>("audit", |_, _| async { Ok(()) })
+        b.event_handler::<TickOne, _, _>(|_, _| async { Ok(()) })
+            .event_handler_with::<TickWider, _, _>(
+                EventOptions::new().processing_group("audit"),
+                |_, _| async { Ok(()) },
+            )
     })
     .await;
     assert!(
@@ -584,7 +603,7 @@ async fn two_handlers_of_one_event_type_with_different_schemas_fail_start() {
 #[tokio::test]
 async fn an_event_handler_and_a_saga_of_one_event_type_must_agree_too() {
     let (text, _) = start_error(|b| {
-        b.event::<TickOne, _, _>(|_, _| async { Ok(()) })
+        b.event_handler::<TickOne, _, _>(|_, _| async { Ok(()) })
             .saga::<Fulfilment>("fulfilment", |d| {
                 d.start_on::<TickTwo>("n", |e| Some(e.n.to_string()), |_, _, _| Ok(()))
             })
@@ -602,9 +621,9 @@ async fn an_event_handler_and_a_saga_of_one_event_type_must_agree_too() {
 #[test]
 fn two_handlers_of_one_event_type_in_one_processor_with_different_versions_fail_at_registration() {
     let mut r = HandlerRegistry::new();
-    r.event::<TickOne, _, _>(|_, _| async { Ok(()) });
+    r.event_handler::<TickOne, _, _>(|_, _| async { Ok(()) });
     let error = r
-        .try_event::<TickTwo, _, _>(|_, _| async { Ok(()) })
+        .try_event_handler::<TickTwo, _, _>(|_, _| async { Ok(()) })
         .unwrap_err()
         .to_string();
     assert!(
@@ -619,7 +638,7 @@ fn two_handlers_of_one_event_type_in_one_processor_with_different_versions_fail_
     assert_eq!(r.event_consumers().len(), 1);
     // And with a panicking registration.
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        r.event::<TickTwo, _, _>(|_, _| async { Ok(()) });
+        r.event_handler::<TickTwo, _, _>(|_, _| async { Ok(()) });
     }));
     assert!(panicked.is_err());
 }
@@ -665,7 +684,8 @@ impl Command for Loop {
 
 #[tokio::test]
 async fn a_type_no_schema_can_describe_fails_the_start_naming_the_type_before_connecting() {
-    let (text, streams) = start_error(|b| b.command::<Loop, _, _>(|_, _| async { Ok(()) })).await;
+    let (text, streams) =
+        start_error(|b| b.command_handler::<Loop, _, _>(|_, _| async { Ok(()) })).await;
     assert!(
         text.contains("ct.Loop") && text.contains("recursive"),
         "{text}"
@@ -686,7 +706,8 @@ impl Command for Zero {
 
 #[tokio::test]
 async fn a_version_below_one_fails_the_start_naming_the_type() {
-    let (text, streams) = start_error(|b| b.command::<Zero, _, _>(|_, _| async { Ok(()) })).await;
+    let (text, streams) =
+        start_error(|b| b.command_handler::<Zero, _, _>(|_, _| async { Ok(()) })).await;
     assert!(
         text.contains("'ct.Zero'") && text.contains("version 0"),
         "{text}"
@@ -708,7 +729,7 @@ impl Command for HugeAsk {
 #[tokio::test]
 async fn an_override_over_the_limits_fails_the_start_naming_the_type() {
     let (text, streams) =
-        start_error(|b| b.command::<HugeAsk, _, _>(|_, _| async { Ok(()) })).await;
+        start_error(|b| b.command_handler::<HugeAsk, _, _>(|_, _| async { Ok(()) })).await;
     assert!(
         text.contains("'ct.HugeAsk.Response'") && text.contains("levels deep"),
         "{text}"
@@ -745,7 +766,7 @@ impl Event for EventWithResponse {}
 #[tokio::test]
 async fn a_response_schema_on_a_type_that_is_not_a_request_fails_the_start_naming_both_types() {
     let (text, streams) = start_error(|b| {
-        b.query::<AsksReplyWithResponse, _, _>(|_, _| async { Ok(ReplyWithResponse {}) })
+        b.query_handler::<AsksReplyWithResponse, _, _>(|_, _| async { Ok(ReplyWithResponse {}) })
     })
     .await;
     assert!(
@@ -756,7 +777,7 @@ async fn a_response_schema_on_a_type_that_is_not_a_request_fails_the_start_namin
     );
     assert_eq!(streams, 0);
     let (text, _) =
-        start_error(|b| b.event::<EventWithResponse, _, _>(|_, _| async { Ok(()) })).await;
+        start_error(|b| b.event_handler::<EventWithResponse, _, _>(|_, _| async { Ok(()) })).await;
     assert!(
         text.contains("'ct.EvResp'") && text.contains("response_schema"),
         "{text}"
@@ -836,12 +857,12 @@ async fn a_draining_register_carries_no_contracts_and_the_revived_one_carries_th
     };
     let pool = HubPool::new(settings, "svc".into(), "i-1".into(), tx).unwrap();
     let mut registry = HandlerRegistry::new();
-    registry.command::<Place, _, _>(|_, _| async {
+    registry.command_handler::<Place, _, _>(|_, _| async {
         Ok(Placed {
             order_id: "o".into(),
         })
     });
-    registry.event::<Paid, _, _>(|_, _| async { Ok(()) });
+    registry.event_handler::<Paid, _, _>(|_, _| async { Ok(()) });
     pool.set_registered_types(
         contracts_registered(&registry).expect("the contracts of the registry are valid"),
     );
@@ -935,7 +956,7 @@ async fn failed_precondition_is_a_refusal_with_at_most_one_register_in_a_second(
     cfg.reconnect_backoff_max = Duration::from_millis(1250);
     let second = stores
         .install(SnodraMessaging::builder(cfg).await.unwrap())
-        .command::<PlaceWider, _, _>(|_, _| async {
+        .command_handler::<PlaceWider, _, _>(|_, _| async {
             Ok(Placed {
                 order_id: "o".into(),
             })
@@ -988,13 +1009,13 @@ async fn a_live_conflict_with_the_same_instances_earlier_registration_is_failed_
     let register = |wider: bool| {
         let mut registry = HandlerRegistry::new();
         if wider {
-            registry.command::<PlaceWider, _, _>(|_, _| async {
+            registry.command_handler::<PlaceWider, _, _>(|_, _| async {
                 Ok(Placed {
                     order_id: "o".into(),
                 })
             });
         } else {
-            registry.command::<Place, _, _>(|_, _| async {
+            registry.command_handler::<Place, _, _>(|_, _| async {
                 Ok(Placed {
                     order_id: "o".into(),
                 })
@@ -1184,7 +1205,7 @@ fn a_subscription_type_that_is_not_a_listed_query_is_invalid_argument() {
 #[test]
 fn registered_types_falls_back_to_the_lists_when_a_contract_cannot_be_built() {
     let mut registry = HandlerRegistry::new();
-    registry.command::<Loop, _, _>(|_, _| async { Ok(()) });
+    registry.command_handler::<Loop, _, _>(|_, _| async { Ok(()) });
     let types = registry.registered_types();
     assert_eq!(types.commands, ["ct.Loop"]);
     assert!(types.contracts.is_empty());

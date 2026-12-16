@@ -95,27 +95,29 @@ impl Command for Introspect {
 
 fn registry() -> HandlerRegistry {
     let mut r = HandlerRegistry::new();
-    r.command::<Ping, _, _>(|p, _ctx| async move { Ok(Pong { echoed: p.text }) });
-    r.command::<Nop, _, _>(|_, _| async move { Ok(()) });
-    r.query::<Count, _, _>(|q, _| async move {
+    r.command_handler::<Ping, _, _>(|p, _ctx| async move { Ok(Pong { echoed: p.text }) });
+    r.command_handler::<Nop, _, _>(|_, _| async move { Ok(()) });
+    r.query_handler::<Count, _, _>(|q, _| async move {
         Ok(Total {
             n: q.name.len() as u64,
         })
     });
-    r.command::<Boom, _, _>(|_, _| async move { Err(MessagingError::Storage("db down".into())) });
-    r.command::<Panicky, _, _>(|_, _| async move {
+    r.command_handler::<Boom, _, _>(|_, _| async move {
+        Err(MessagingError::Storage("db down".into()))
+    });
+    r.command_handler::<Panicky, _, _>(|_, _| async move {
         if true {
             panic!("kaboom");
         }
         Ok(())
     });
-    r.command::<Secret, _, _>(|_, _| async move { Ok(()) });
+    r.command_handler::<Secret, _, _>(|_, _| async move { Ok(()) });
     r.requires::<Secret>(Guard::role("snodra-admin"));
-    r.command::<Nested, _, _>(
-        |_, _| async move { Err(MessagingError::no_handler("t.Downstream")) },
-    );
-    r.query::<Maybe, _, _>(|_, _| async move { Ok(None) });
-    r.command::<Introspect, _, _>(|_, ctx: MessageContext| async move {
+    r.command_handler::<Nested, _, _>(|_, _| async move {
+        Err(MessagingError::no_handler("t.Downstream"))
+    });
+    r.query_handler::<Maybe, _, _>(|_, _| async move { Ok(None) });
+    r.command_handler::<Introspect, _, _>(|_, ctx: MessageContext| async move {
         let current = MessageContext::current().expect("task-local set");
         let user_id = ctx.user_id().map(str::to_string);
         Ok(Seen {
@@ -430,8 +432,8 @@ async fn correlation_defaults_to_request_id() {
 #[should_panic(expected = "duplicate handler")]
 fn duplicate_registration_panics() {
     let mut r = HandlerRegistry::new();
-    r.command::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) });
-    r.command::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) });
+    r.command_handler::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) });
+    r.command_handler::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) });
 }
 
 #[test]
@@ -467,12 +469,12 @@ impl Query for Search {
 #[tokio::test]
 async fn shared_query_is_listed_apart_and_dispatched_like_any_query() {
     let mut r = HandlerRegistry::new();
-    r.query::<Count, _, _>(|q, _| async move {
+    r.query_handler::<Count, _, _>(|q, _| async move {
         Ok(Total {
             n: q.name.len() as u64,
         })
     });
-    r.shared_query::<Search, _, _>(|q, _| async move {
+    r.shared_query_handler::<Search, _, _>(|q, _| async move {
         Ok(Total {
             n: q.term.len() as u64 * 10,
         })
@@ -490,7 +492,7 @@ async fn shared_query_is_listed_apart_and_dispatched_like_any_query() {
 
     // A per-target request `<id>#<n>` of a scatter-gather is an ordinary unary request.
     let mut r2 = HandlerRegistry::new();
-    r2.shared_query::<Search, _, _>(|q, _| async move {
+    r2.shared_query_handler::<Search, _, _>(|q, _| async move {
         Ok(Total {
             n: q.term.len() as u64 * 10,
         })
@@ -507,24 +509,24 @@ async fn shared_query_is_listed_apart_and_dispatched_like_any_query() {
 #[should_panic(expected = "t.Search registered both as an exclusive and as a shared query")]
 fn exclusive_then_shared_registration_panics() {
     let mut r = HandlerRegistry::new();
-    r.query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
-    r.shared_query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.shared_query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
 }
 
 #[test]
 #[should_panic(expected = "t.Search registered both as an exclusive and as a shared query")]
 fn shared_then_exclusive_registration_panics() {
     let mut r = HandlerRegistry::new();
-    r.shared_query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
-    r.query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.shared_query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
 }
 
 #[test]
 #[should_panic(expected = "duplicate handler")]
 fn shared_query_registered_twice_panics() {
     let mut r = HandlerRegistry::new();
-    r.shared_query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
-    r.shared_query::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.shared_query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
+    r.shared_query_handler::<Search, _, _>(|_, _| async move { Ok(Total { n: 0 }) });
 }
 
 /// A malformed token is UNAUTHENTICATED before the handler lookup: also for a type this instance
@@ -553,7 +555,7 @@ async fn a_malformed_token_to_an_unhandled_type_is_unauthenticated() {
 #[tokio::test]
 async fn a_handler_refusal_reads_as_its_plain_message() {
     let mut r = HandlerRegistry::new();
-    r.command::<Ping, _, _>(|_, _| async move {
+    r.command_handler::<Ping, _, _>(|_, _| async move {
         Err(MessagingError::handler_failed(
             "the order is already shipped",
         ))

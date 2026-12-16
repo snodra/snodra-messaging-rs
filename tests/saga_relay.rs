@@ -222,20 +222,20 @@ struct Watcher {
 fn registry(adapter: &Arc<Adapter>, watcher: Option<&Arc<Watcher>>) -> Arc<HandlerRegistry> {
     let mut registry = HandlerRegistry::new();
     let a = Arc::clone(adapter);
-    registry.command::<Charge, _, _>(move |c, ctx| {
+    registry.command_handler::<Charge, _, _>(move |c, ctx| {
         let a = Arc::clone(&a);
         async move {
             a.charged.lock().unwrap().push((c.r#ref, ctx));
             Ok(())
         }
     });
-    registry.command::<Secured, _, _>(|_, _| async { Ok(()) });
+    registry.command_handler::<Secured, _, _>(|_, _| async { Ok(()) });
     registry.requires::<Secured>(Guard::authenticated());
-    registry.command::<Boom, _, _>(|_, _| async {
+    registry.command_handler::<Boom, _, _>(|_, _| async {
         Err(MessagingError::Storage("printer on fire".into()))
     });
     let a = Arc::clone(adapter);
-    registry.command::<Busy, _, _>(move |c, _| {
+    registry.command_handler::<Busy, _, _>(move |c, _| {
         let a = Arc::clone(&a);
         async move {
             a.busy_calls.lock().unwrap().push(c.r#ref);
@@ -248,7 +248,7 @@ fn registry(adapter: &Arc<Adapter>, watcher: Option<&Arc<Watcher>>) -> Arc<Handl
     });
     if let Some(watcher) = watcher {
         let w = Arc::clone(watcher);
-        registry.event::<SagaCommandFailed, _, _>(move |e, _| {
+        registry.event_handler::<SagaCommandFailed, _, _>(move |e, _| {
             let w = Arc::clone(&w);
             async move {
                 let call = w.calls.fetch_add(1, Ordering::SeqCst) + 1;

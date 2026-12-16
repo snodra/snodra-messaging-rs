@@ -89,7 +89,7 @@ async fn an_order_is_placed_published_and_confirmed_once() {
 
     let placed = app
         .commands()
-        .send_command(
+        .send(
             &PlaceOrder {
                 id: "o-1".into(),
                 item: "book".into(),
@@ -141,7 +141,7 @@ async fn an_order_is_placed_published_and_confirmed_once() {
 
     let refused = app
         .commands()
-        .send_command(
+        .send(
             &PlaceOrder {
                 id: "o-2".into(),
                 item: "lamp".into(),

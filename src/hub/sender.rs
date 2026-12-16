@@ -13,12 +13,12 @@
 //! routing key); one that could not be written to that hub's stream is written to the next hub
 //! with the same id (it was never sent), so `HubUnavailable` means no hub took it.
 //!
-//! Scatter-gather ([`Sender::scatter_gather`]): one `Request` with
+//! Scatter-gather ([`QueryBus::scatter_gather`]): one `Request` with
 //! `mode = SCATTER_GATHER` to one hub (unkeyed round-robin), answered by `ReplyPart`s in arrival
 //! order and one `ReplyEnd`. Its pending entry collects the parts until the end; the local guard covers the whole gather. If its stream breaks before
 //! the end, the gather fails with `HubConnectionLost` (parts already received are not kept).
 //!
-//! Streaming queries ([`Sender::stream`], [`Sender::stream_owned`]): one `Request`
+//! Streaming queries ([`QueryBus::stream`]): one `Request`
 //! with `mode = STREAMING` and the initial credit to one hub, answered by one handler's
 //! `ReplyPart`s and one `ReplyEnd`. The pending entry lives until the end; the caller's stream
 //! refills credit as it consumes (`Flow`), and dropping it before the end sends `Cancel`. The
@@ -26,7 +26,7 @@
 //! the bound for the first part (the hub bounds a queue wait by the timeout, then restarts the
 //! idle clock at the forward); when it fires the stream is cancelled at the hub, best effort.
 //!
-//! Subscription queries ([`Sender::subscribe`]): the same machinery with
+//! Subscription queries ([`QueryBus::subscribe`]): the same machinery with
 //! `mode = SUBSCRIPTION` to one hub. The first part is the initial
 //! result (bounded by the timeout like a unary request, local guard: the hub's bound plus the
 //! margin); every later part is an update, with no idle timeout and no guard at all (a quiet
@@ -35,7 +35,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -214,7 +213,7 @@ impl Default for SenderSettings {
     }
 }
 
-/// Options of one scatter-gather ([`Sender::scatter_gather`]).
+/// Options of one scatter-gather ([`QueryBus::scatter_gather`]).
 #[derive(Clone, Debug, Default)]
 pub struct ScatterOptions {
     /// The deadline of the whole gather, sent as `timeout_ms` (the rules of
@@ -232,7 +231,7 @@ pub struct ScatterOptions {
     pub retry: Option<RetryPolicy>,
 }
 
-/// Options of one streaming query ([`Sender::stream`]).
+/// Options of one streaming query ([`QueryBus::stream`]).
 #[derive(Clone, Debug)]
 pub struct StreamOptions {
     /// The idle timeout: the longest the hub waits for the next part (from the forward, reset by
@@ -267,7 +266,7 @@ impl Default for StreamOptions {
     }
 }
 
-/// Options of one subscription query ([`Sender::subscribe`]).
+/// Options of one subscription query ([`QueryBus::subscribe`]).
 #[derive(Clone, Debug)]
 pub struct SubscriptionOptions {
     /// The timeout of the initial result, sent as `timeout_ms` under the rules of
@@ -302,7 +301,7 @@ impl Default for SubscriptionOptions {
     }
 }
 
-/// An open subscription query ([`Sender::subscribe`]): the initial result and the updates that
+/// An open subscription query ([`QueryBus::subscribe`]): the initial result and the updates that
 /// follow it until the owners complete, the hub ends it or this is cancelled.
 pub struct Subscription<Q: SubscriptionQuery> {
     /// The initial result, answered by one owner instance.
@@ -531,8 +530,8 @@ struct ScatterCall {
 
 /// One scatter-gather written (or being written) to a hub: its parts as they arrive, then the
 /// end. Dropping it forgets the request, from before the write on (later parts are ignored).
-struct Gathering<'a> {
-    sender: &'a Sender,
+struct Gathering {
+    sender: Arc<Sender>,
     call: Arc<ScatterCall>,
     chosen: Option<Duration>,
     id: String,
@@ -546,13 +545,13 @@ struct Gathering<'a> {
     done: bool,
 }
 
-impl Drop for Gathering<'_> {
+impl Drop for Gathering {
     fn drop(&mut self) {
         self.sender.take(&self.id);
     }
 }
 
-impl Gathering<'_> {
+impl Gathering {
     /// The next part; `None` once the end arrived. An error ends the gather.
     async fn next(&mut self) -> Option<Result<proto::ReplyPart, MessagingError>> {
         if self.done {
@@ -654,38 +653,11 @@ impl StreamCall {
     }
 }
 
-/// The sender a [`Streaming`] runs on: borrowed ([`Sender::stream`]) or shared
-/// ([`Sender::stream_owned`], a `'static` stream).
-enum SenderRef<'a> {
-    Borrowed(&'a Sender),
-    Shared(Arc<Sender>),
-}
-
-impl Clone for SenderRef<'_> {
-    fn clone(&self) -> Self {
-        match self {
-            SenderRef::Borrowed(s) => SenderRef::Borrowed(s),
-            SenderRef::Shared(s) => SenderRef::Shared(Arc::clone(s)),
-        }
-    }
-}
-
-impl Deref for SenderRef<'_> {
-    type Target = Sender;
-
-    fn deref(&self) -> &Sender {
-        match self {
-            SenderRef::Borrowed(s) => s,
-            SenderRef::Shared(s) => s,
-        }
-    }
-}
-
 /// One streaming query written (or being written) to a hub: its parts as they arrive, then the
 /// end. Dropping it before the end cancels the stream at the hub (once written) and forgets the
 /// request, from before the write on.
-struct Streaming<'a> {
-    sender: SenderRef<'a>,
+struct Streaming {
+    sender: Arc<Sender>,
     call: Arc<StreamCall>,
     chosen: Option<Duration>,
     id: String,
@@ -708,7 +680,7 @@ struct Streaming<'a> {
     received: u64,
 }
 
-impl Drop for Streaming<'_> {
+impl Drop for Streaming {
     fn drop(&mut self) {
         if self.written && !self.done {
             self.sender
@@ -718,7 +690,7 @@ impl Drop for Streaming<'_> {
     }
 }
 
-impl Streaming<'_> {
+impl Streaming {
     /// The next part; `None` once the end arrived. An error ends the stream (the hub's
     /// `ReplyEnd{error}` as the unary error of its code).
     async fn next(&mut self) -> Option<Result<proto::ReplyPart, MessagingError>> {
@@ -913,10 +885,10 @@ impl Streaming<'_> {
     }
 }
 
-/// Where a [`Sender::scatter_gather_stream`] is.
-enum StreamState<'a> {
+/// Where a [`QueryBus::scatter_gather_stream`] is.
+enum StreamState {
     Start(Result<Arc<ScatterCall>, MessagingError>),
-    Open(Gathering<'a>),
+    Open(Gathering),
     Done,
 }
 
@@ -1091,7 +1063,7 @@ impl Sender {
 
     /// Sends a command: answered in-process when this instance handles its type (see the type's
     /// docs), else through the hub.
-    pub async fn send_command<C: Command>(
+    pub(crate) async fn send_command<C: Command>(
         &self,
         command: &C,
         opts: SendOptions,
@@ -1127,7 +1099,7 @@ impl Sender {
 
     /// Sends a unary query: answered in-process when this instance handles its type and did not
     /// register it as shared, or the hub is turned off (see the type's docs), else through the hub.
-    pub async fn send_query<Q: Query>(
+    pub(crate) async fn send_query<Q: Query>(
         &self,
         query: &Q,
         opts: SendOptions,
@@ -1467,8 +1439,8 @@ impl Sender {
     /// [`ScatterOptions::retry`] (else `Config.retry`) applies to the whole gather, for the
     /// same errors as a unary query: a retry sends a new gather with a fresh id and starts
     /// collecting from scratch.
-    pub async fn scatter_gather<Q: Query>(
-        &self,
+    pub(crate) async fn scatter_gather<Q: Query>(
+        self: &Arc<Self>,
         query: &Q,
         options: ScatterOptions,
     ) -> Result<ScatterResult<Q::Reply>, MessagingError> {
@@ -1500,11 +1472,12 @@ impl Sender {
     /// `Config.retry`) applies until the first part arrives (a retry then starts a new gather); once a part was yielded, a failure
     /// ends the stream with that error. Dropping the stream abandons the gather (later parts are
     /// ignored).
-    pub fn scatter_gather_stream<'a, Q: Query>(
-        &'a self,
+    pub(crate) fn scatter_gather_stream<Q: Query>(
+        self: &Arc<Self>,
         query: &Q,
         options: ScatterOptions,
-    ) -> impl Stream<Item = Result<ScatterPart<Q::Reply>, MessagingError>> + Send + use<'a, Q> {
+    ) -> impl Stream<Item = Result<ScatterPart<Q::Reply>, MessagingError>> + Send + use<Q> {
+        let me = Arc::clone(self);
         let call = RequestVersions::of::<Q, Q::Reply>().and_then(|versions| {
             codec::encode(query)
                 .map(|payload| Arc::new(self.scatter_call(Q::TYPE, payload, &options, versions)))
@@ -1513,16 +1486,18 @@ impl Sender {
         let policy = options.retry.clone().or_else(|| self.retry.clone());
         futures::stream::unfold(StreamState::Start(call), move |state| {
             let policy = policy.clone();
+            let me = Arc::clone(&me);
             async move {
                 match state {
                     StreamState::Start(Err(e)) => Some((Err(e), StreamState::Done)),
                     StreamState::Start(Ok(call)) => {
                         // Retried (whole new gathers) until the first part, the end or a final error.
-                        let opened = self
+                        let opened = me
                             .retrying(RequestKind::Query, Q::TYPE, policy, chosen, "", |timeout| {
                                 let call = Arc::clone(&call);
+                                let me = Arc::clone(&me);
                                 async move {
-                                    let mut gathering = self.open_gather(&call, timeout).await?;
+                                    let mut gathering = me.open_gather(&call, timeout).await?;
                                     match gathering.next().await {
                                         Some(Ok(part)) => Ok(Some((gathering, part))),
                                         Some(Err(e)) => Err(e),
@@ -1578,36 +1553,23 @@ impl Sender {
     /// A client certificate rollover (mTLS) cuts it: the roll does not wait for the streams and
     /// subscriptions this instance consumes, so the last item is `HubConnectionLost`.
     ///
-    /// The stream borrows this sender (`BoxStream<'a>`): it cannot outlive the borrow, so it
-    /// cannot be returned as an HTTP streaming body or moved into a spawned task. For that use
-    /// [`stream_owned`](Self::stream_owned), which shares the `Arc<Sender>` instead.
-    pub async fn stream<'a, Q: StreamingQuery>(
-        &'a self,
-        query: &Q,
-        options: StreamOptions,
-    ) -> Result<BoxStream<'a, Result<Q::Item, MessagingError>>, MessagingError> {
-        Self::stream_with(SenderRef::Borrowed(self), query, options).await
-    }
-
-    /// [`stream`](Self::stream) as a `'static` stream: it holds a clone of this `Arc<Sender>`
-    /// instead of a borrow, so it can be returned (an HTTP streaming body) or moved into a
-    /// spawned task. Same open, items, credits, endings, retry and drop guard; the sender lives
-    /// at least as long as the stream (`SnodraMessaging::sender()` is the app's `Arc`).
-    pub async fn stream_owned<Q: StreamingQuery>(
+    /// The stream holds a clone of this `Arc<Sender>`, so it can be returned (an HTTP streaming
+    /// body) or moved into a spawned task.
+    pub(crate) async fn stream_owned<Q: StreamingQuery>(
         self: &Arc<Self>,
         query: &Q,
         options: StreamOptions,
     ) -> Result<BoxStream<'static, Result<Q::Item, MessagingError>>, MessagingError> {
-        Self::stream_with(SenderRef::Shared(Arc::clone(self)), query, options).await
+        Self::stream_with(Arc::clone(self), query, options).await
     }
 
-    /// The one implementation of [`stream`](Self::stream) and [`stream_owned`](Self::stream_owned):
-    /// the returned stream owns `sender`, whichever kind it is.
-    async fn stream_with<'a, Q: StreamingQuery>(
-        sender: SenderRef<'a>,
+    /// The implementation of [`stream_owned`](Self::stream_owned): the returned stream owns
+    /// `sender`.
+    async fn stream_with<Q: StreamingQuery>(
+        sender: Arc<Sender>,
         query: &Q,
         options: StreamOptions,
-    ) -> Result<BoxStream<'a, Result<Q::Item, MessagingError>>, MessagingError> {
+    ) -> Result<BoxStream<'static, Result<Q::Item, MessagingError>>, MessagingError> {
         let mut headers = sender.headers(None);
         RequestVersions::of::<Q, Q::Item>()?.set(&mut headers);
         let call = Arc::new(StreamCall {
@@ -1701,12 +1663,12 @@ impl Sender {
     /// A client certificate rollover (mTLS) cuts the subscription: the roll does not wait for the
     /// streams and subscriptions this instance consumes (they end when their owners decide), so
     /// its last item is `HubConnectionLost` and the consumer resubscribes.
-    pub async fn subscribe<Q: SubscriptionQuery>(
+    pub(crate) async fn subscribe<Q: SubscriptionQuery>(
         self: &Arc<Self>,
         query: &Q,
         options: SubscriptionOptions,
     ) -> Result<Subscription<Q>, MessagingError> {
-        let sender = SenderRef::Shared(Arc::clone(self));
+        let sender = Arc::clone(self);
         let mut headers = self.headers(None);
         RequestVersions::of::<Q, Q::Initial>()?.set(&mut headers);
         let call = Arc::new(StreamCall {
@@ -1770,11 +1732,11 @@ impl Sender {
     }
 
     /// Writes a new streaming query of `call` (fresh id) to a hub.
-    async fn open_stream<'a>(
-        sender: SenderRef<'a>,
+    async fn open_stream(
+        sender: Arc<Sender>,
         call: &Arc<StreamCall>,
         chosen: Option<Duration>,
-    ) -> Result<Streaming<'a>, MessagingError> {
+    ) -> Result<Streaming, MessagingError> {
         // The streaming exists before the write: its drop forgets the pending entry (recorded by
         // the build, before the write) when the caller drops the future while the write still
         // waits for room in the stream's outbound buffer; nothing was written, so no cancel.
@@ -1905,16 +1867,16 @@ impl Sender {
 
     /// Writes a new scatter-gather of `call` (fresh id) to a hub.
     async fn open_gather(
-        &self,
+        self: &Arc<Self>,
         call: &Arc<ScatterCall>,
         chosen: Option<Duration>,
-    ) -> Result<Gathering<'_>, MessagingError> {
+    ) -> Result<Gathering, MessagingError> {
         // The gathering exists before the write: its drop forgets the pending entry (recorded by
         // the build, before the write) when the caller drops the future while the write still
         // waits for room in the stream's outbound buffer, as the unary path's guard does.
         let (_, events) = mpsc::unbounded_channel();
         let mut gathering = Gathering {
-            sender: self,
+            sender: Arc::clone(self),
             call: Arc::clone(call),
             chosen,
             id: uuid::Uuid::new_v4().to_string(),
@@ -2175,6 +2137,138 @@ impl Sender {
         } else {
             None
         }
+    }
+}
+
+/// The command bus: [`send`](Self::send) a command to the one service that handles its type
+/// (`app.commands()`, the builder's `commands()`, or [`Sender::commands`]). Cheap to clone: it
+/// shares the application's [`Sender`]. How a send is routed, answered in-process, timed and
+/// retried: see [`Sender`].
+#[derive(Clone)]
+pub struct CommandBus {
+    sender: Arc<Sender>,
+}
+
+impl CommandBus {
+    /// The command bus over `sender`.
+    pub fn new(sender: Arc<Sender>) -> CommandBus {
+        CommandBus { sender }
+    }
+
+    /// Sends a command: answered in-process when this instance handles its type (see
+    /// [`Sender`]), else through the hub.
+    pub async fn send<C: Command>(
+        &self,
+        command: &C,
+        options: SendOptions,
+    ) -> Result<C::Reply, MessagingError> {
+        self.sender.send_command(command, options).await
+    }
+}
+
+/// The query bus: a point query ([`send`](Self::send)), a scatter-gather to every owner
+/// ([`scatter_gather`](Self::scatter_gather), [`scatter_gather_stream`](Self::scatter_gather_stream)),
+/// a streaming query ([`stream`](Self::stream)) and a subscription query
+/// ([`subscribe`](Self::subscribe)) (`app.queries()`, the builder's `queries()`, or
+/// [`Sender::queries`]). Cheap to clone: it shares the application's [`Sender`].
+#[derive(Clone)]
+pub struct QueryBus {
+    sender: Arc<Sender>,
+}
+
+impl QueryBus {
+    /// The query bus over `sender`.
+    pub fn new(sender: Arc<Sender>) -> QueryBus {
+        QueryBus { sender }
+    }
+
+    /// Sends a unary query: answered in-process when this instance handles its type and did not
+    /// register it as shared, or the hub is turned off (see [`Sender`]), else through the hub.
+    pub async fn send<Q: Query>(
+        &self,
+        query: &Q,
+        options: SendOptions,
+    ) -> Result<Q::Reply, MessagingError> {
+        self.sender.send_query(query, options).await
+    }
+
+    /// Asks every live instance of every owner of `Q` and collects their answers until the hub's
+    /// `ReplyEnd`: one [`ScatterPart`] per answer in arrival order, with the counts of failed
+    /// parts and of targets that timed out. Partial answers are answers: a gather where some
+    /// targets failed or timed out still succeeds.
+    ///
+    /// Sent to one hub (unkeyed round-robin). Before any target: no live target is `NoHandler`, a
+    /// command type `InvalidMessage`. A hub stream lost before the end fails the call with
+    /// `HubConnectionLost` (the parts received are dropped), the local guard (the hub's bound
+    /// plus [`LOCAL_GUARD_MARGIN`]) with `Timeout`. [`ScatterOptions::retry`] (else
+    /// `Config.retry`) applies to the whole gather, for the same errors as a unary query: a
+    /// retry sends a new gather with a fresh id and starts collecting from scratch.
+    pub async fn scatter_gather<Q: Query>(
+        &self,
+        query: &Q,
+        options: ScatterOptions,
+    ) -> Result<ScatterResult<Q::Reply>, MessagingError> {
+        self.sender.scatter_gather(query, options).await
+    }
+
+    /// [`scatter_gather`](Self::scatter_gather) as a stream: each part as it arrives, completing
+    /// on the hub's `ReplyEnd`. An error is the last item. [`ScatterOptions::retry`] (else
+    /// `Config.retry`) applies until the first part arrives (a retry then starts a new gather);
+    /// once a part was yielded, a failure ends the stream with that error. Dropping the stream
+    /// abandons the gather (later parts are ignored). It is `'static`: it shares the [`Sender`].
+    pub fn scatter_gather_stream<Q: Query>(
+        &self,
+        query: &Q,
+        options: ScatterOptions,
+    ) -> impl Stream<Item = Result<ScatterPart<Q::Reply>, MessagingError>> + Send + use<Q> {
+        self.sender.scatter_gather_stream(query, options)
+    }
+
+    /// Streams the result of `Q` from one instance of an owner (`mode = STREAMING`), under this
+    /// caller's credits. Opening waits for the first part (or the end, or a failure), so the
+    /// errors before any part are the call's: `NoHandler` without an owner, `InvalidMessage` for
+    /// a command type, `Timeout` when the first part is not in time, the handler's error when it
+    /// fails at once, `HubUnavailable` / `HubConnectionLost` as for a unary query.
+    /// [`StreamOptions::retry`] (else `Config.retry`) applies until then; after the first part
+    /// nothing is retried.
+    ///
+    /// The stream yields the items in the handler's order and ends on the hub's `ReplyEnd`; a
+    /// `ReplyEnd{error}`, a lost hub stream, a part that does not decode or a lost part is its
+    /// last item. It refills credit as it is consumed (half the window every time half of it was
+    /// pulled). It is `'static` (it shares the [`Sender`]), so it can be returned as an HTTP
+    /// streaming body or moved into a task. Dropping it before the end cancels the stream at the
+    /// hub (the handler is told) and forgets the request.
+    pub async fn stream<Q: StreamingQuery>(
+        &self,
+        query: &Q,
+        options: StreamOptions,
+    ) -> Result<BoxStream<'static, Result<Q::Item, MessagingError>>, MessagingError> {
+        self.sender.stream_owned(query, options).await
+    }
+
+    /// Opens a subscription query (`mode = SUBSCRIPTION`): the initial result of one owner
+    /// instance, then the updates every owner instance pushes ([`Subscription`]). Errors before
+    /// the initial result are the call's; [`SubscriptionOptions::retry`] (else `Config.retry`)
+    /// applies until then. Dropping the subscription, or its `updates`, before the end cancels it
+    /// at the hub.
+    pub async fn subscribe<Q: SubscriptionQuery>(
+        &self,
+        query: &Q,
+        options: SubscriptionOptions,
+    ) -> Result<Subscription<Q>, MessagingError> {
+        self.sender.subscribe(query, options).await
+    }
+}
+
+impl Sender {
+    /// The command bus over this sender.
+    pub fn commands(self: &Arc<Self>) -> CommandBus {
+        CommandBus::new(Arc::clone(self))
+    }
+
+    /// The query bus over this sender.
+    pub fn queries(self: &Arc<Self>) -> QueryBus {
+        QueryBus::new(Arc::clone(self))
     }
 }
 

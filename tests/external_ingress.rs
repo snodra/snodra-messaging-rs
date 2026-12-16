@@ -78,7 +78,7 @@ impl Wh {
         let handlers = Arc::new(Handlers::default());
         let mut registry = HandlerRegistry::new();
         let h = Arc::clone(&handlers);
-        registry.event::<Hook, _, _>(move |e, ctx| {
+        registry.event_handler::<Hook, _, _>(move |e, ctx| {
             let h = Arc::clone(&h);
             async move {
                 let left = h.failures_left.load(Ordering::SeqCst);

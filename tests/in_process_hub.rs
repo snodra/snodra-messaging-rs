@@ -241,8 +241,8 @@ async fn two_services_exchange_a_command_through_the_hub() {
     let b = SnodraMessaging::builder(config("hub-b", &hub.address()))
         .await
         .unwrap()
-        .command::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) })
-        .query::<Lookup, _, _>(|q, _| async move { Ok(Found { value: q.key }) })
+        .command_handler::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) })
+        .query_handler::<Lookup, _, _>(|q, _| async move { Ok(Found { value: q.key }) })
         .start()
         .await
         .unwrap();
@@ -252,7 +252,7 @@ async fn two_services_exchange_a_command_through_the_hub() {
 
     let answer = a
         .commands()
-        .send_command(&Ping { text: "hi".into() }, Default::default())
+        .send(&Ping { text: "hi".into() }, Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -263,7 +263,7 @@ async fn two_services_exchange_a_command_through_the_hub() {
     );
     let found = a
         .queries()
-        .send_query(&Lookup { key: "k".into() }, Default::default())
+        .send(&Lookup { key: "k".into() }, Default::default())
         .await
         .unwrap();
     assert_eq!(found, Found { value: "k".into() });
@@ -288,7 +288,7 @@ async fn a_type_nobody_serves_is_no_handler() {
 
     let err = a
         .commands()
-        .send_command(&Nobody {}, Default::default())
+        .send(&Nobody {}, Default::default())
         .await
         .unwrap_err();
     assert!(
@@ -309,7 +309,7 @@ async fn a_scatter_gather_collects_every_instance() {
         let builder = SnodraMessaging::builder(config(service, &hub.address()))
             .await
             .unwrap()
-            .shared_query::<Search, _, _>(move |s, _| {
+            .shared_query_handler::<Search, _, _>(move |s, _| {
                 let value = value.to_string();
                 async move {
                     Ok(Found {
@@ -331,7 +331,7 @@ async fn a_scatter_gather_collects_every_instance() {
     registered(&caller).await;
 
     let gather = caller
-        .sender()
+        .queries()
         .scatter_gather(&Search { term: "x".into() }, ScatterOptions::default())
         .await
         .unwrap();
@@ -361,7 +361,7 @@ async fn a_streaming_query_yields_every_item() {
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .streaming_query::<Count, _, _, _>(|c, _| async move {
+        .streaming_query_handler::<Count, _, _, _>(|c, _| async move {
             Ok(futures::stream::iter((1..=c.upto).map(|n| {
                 Ok(Pong {
                     echoed: n.to_string(),
@@ -377,6 +377,7 @@ async fn a_streaming_query_yields_every_item() {
 
     let sender = caller.sender();
     let items: BoxStream<'_, Result<Pong, MessagingError>> = sender
+        .queries()
         .stream(
             &Count { upto: 5 },
             StreamOptions {
@@ -402,7 +403,7 @@ async fn a_subscription_receives_its_updates() {
     let owner = SnodraMessaging::builder(config("hub-prices", &hub.address()))
         .await
         .unwrap()
-        .subscription_query::<Prices, _, _>(|p, _| async move {
+        .subscription_query_handler::<Prices, _, _>(|p, _| async move {
             Ok(Quote {
                 symbol: p.symbol,
                 price: 100,
@@ -416,7 +417,7 @@ async fn a_subscription_receives_its_updates() {
     registered(&caller).await;
 
     let sub = caller
-        .sender()
+        .queries()
         .subscribe(
             &Prices {
                 symbol: "acme".into(),
@@ -483,7 +484,7 @@ async fn a_processor_control_reaches_its_instance() {
     cfg.reconnect_backoff_max = Duration::from_millis(500);
     let app = stores
         .install(SnodraMessaging::builder(cfg).await.unwrap())
-        .event::<Noted, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Noted, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -557,7 +558,7 @@ async fn a_wrong_version_handler_never_receives_the_command() {
     let handler = SnodraMessaging::builder(config("hub-versioned", &hub.address()))
         .await
         .unwrap()
-        .command::<VersionedV2, _, _>(move |_, _| {
+        .command_handler::<VersionedV2, _, _>(move |_, _| {
             handler_calls.fetch_add(1, Ordering::SeqCst);
             async { Ok(()) }
         })
@@ -570,7 +571,7 @@ async fn a_wrong_version_handler_never_receives_the_command() {
 
     let err = caller
         .commands()
-        .send_command(&VersionedV1 { text: "hi".into() }, Default::default())
+        .send(&VersionedV1 { text: "hi".into() }, Default::default())
         .await
         .unwrap_err();
     match &err {
@@ -715,7 +716,7 @@ async fn without_the_catalogue_a_request_is_routed_by_type_name() {
     let handler = SnodraMessaging::builder(config("hub-versioned", &hub.address()))
         .await
         .unwrap()
-        .command::<VersionedV2, _, _>(move |_, _| {
+        .command_handler::<VersionedV2, _, _>(move |_, _| {
             handler_calls.fetch_add(1, Ordering::SeqCst);
             async { Ok(()) }
         })
@@ -728,7 +729,7 @@ async fn without_the_catalogue_a_request_is_routed_by_type_name() {
 
     caller
         .commands()
-        .send_command(&VersionedV1 { text: "hi".into() }, Default::default())
+        .send(&VersionedV1 { text: "hi".into() }, Default::default())
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -750,11 +751,11 @@ async fn every_multi_part_mode_routes_by_the_exact_contract() {
     let owner = SnodraMessaging::builder(config("hub-v2", &hub.address()))
         .await
         .unwrap()
-        .shared_query::<SearchV2, _, _>(move |_, _| {
+        .shared_query_handler::<SearchV2, _, _>(move |_, _| {
             gathered.fetch_add(1, Ordering::SeqCst);
             async { Ok(Found { value: "v2".into() }) }
         })
-        .streaming_query::<CountV2, _, _, _>(move |_, _| {
+        .streaming_query_handler::<CountV2, _, _, _>(move |_, _| {
             streamed.fetch_add(1, Ordering::SeqCst);
             async {
                 Ok(futures::stream::iter(vec![Ok(Pong {
@@ -762,7 +763,7 @@ async fn every_multi_part_mode_routes_by_the_exact_contract() {
                 })]))
             }
         })
-        .subscription_query::<PricesV2, _, _>(move |_, _| {
+        .subscription_query_handler::<PricesV2, _, _>(move |_, _| {
             subscribed.fetch_add(1, Ordering::SeqCst);
             async {
                 Ok(Quote {
@@ -780,6 +781,7 @@ async fn every_multi_part_mode_routes_by_the_exact_contract() {
     let sender = caller.sender();
 
     let err = sender
+        .queries()
         .scatter_gather(&Search { term: "x".into() }, ScatterOptions::default())
         .await
         .expect_err("a version-1 gather has no handler");
@@ -789,6 +791,7 @@ async fn every_multi_part_mode_routes_by_the_exact_contract() {
         "{err:?}"
     );
     let Err(err) = sender
+        .queries()
         .stream(&Count { upto: 1 }, StreamOptions::default())
         .await
     else {
@@ -799,6 +802,7 @@ async fn every_multi_part_mode_routes_by_the_exact_contract() {
         "{err:?}"
     );
     let Err(err) = sender
+        .queries()
         .subscribe(
             &Prices {
                 symbol: "acme".into(),
@@ -924,7 +928,7 @@ async fn a_multi_part_mode_refuses_a_command_type() {
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .command::<Ping, _, _>(move |p, _| {
+        .command_handler::<Ping, _, _>(move |p, _| {
             pings.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Pong { echoed: p.text }) }
         })
@@ -937,6 +941,7 @@ async fn a_multi_part_mode_refuses_a_command_type() {
     let sender = caller.sender();
 
     let err = sender
+        .queries()
         .scatter_gather(&PingQuery { text: "x".into() }, ScatterOptions::default())
         .await
         .expect_err("a command type is not gathered");
@@ -946,6 +951,7 @@ async fn a_multi_part_mode_refuses_a_command_type() {
         "{err:?}"
     );
     let Err(err) = sender
+        .queries()
         .stream(&PingStream { text: "x".into() }, StreamOptions::default())
         .await
     else {
@@ -957,6 +963,7 @@ async fn a_multi_part_mode_refuses_a_command_type() {
         "{err:?}"
     );
     let Err(err) = sender
+        .queries()
         .subscribe(
             &PingWatch { text: "x".into() },
             SubscriptionOptions::default(),
@@ -992,7 +999,7 @@ async fn a_command_of_a_query_type_refuses_a_multi_part_mode_and_is_no_handler_u
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .shared_query::<Search, _, _>(move |s, _| {
+        .shared_query_handler::<Search, _, _>(move |s, _| {
             searches.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Found { value: s.term }) }
         })
@@ -1013,7 +1020,7 @@ async fn a_command_of_a_query_type_refuses_a_multi_part_mode_and_is_no_handler_u
     }
     let error = caller
         .commands()
-        .send_command(&WrongCommand { term: "x".into() }, Default::default())
+        .send(&WrongCommand { term: "x".into() }, Default::default())
         .await
         .unwrap_err();
     assert!(
@@ -1063,7 +1070,7 @@ async fn two_services_cannot_own_one_command_type() {
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .command::<Ping, _, _>(move |p, _| {
+        .command_handler::<Ping, _, _>(move |p, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Pong { echoed: p.text }) }
         })
@@ -1077,7 +1084,7 @@ async fn two_services_cannot_own_one_command_type() {
     let second = SnodraMessaging::builder(config("hub-second", &hub.address()))
         .await
         .unwrap()
-        .command::<Ping, _, _>(move |p, _| {
+        .command_handler::<Ping, _, _>(move |p, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Pong { echoed: p.text }) }
         })
@@ -1102,7 +1109,7 @@ async fn two_services_cannot_own_one_command_type() {
     registered(&caller).await;
     let answer = caller
         .commands()
-        .send_command(&Ping { text: "hi".into() }, Default::default())
+        .send(&Ping { text: "hi".into() }, Default::default())
         .await
         .unwrap();
     assert_eq!(answer.echoed, "hi");
@@ -1123,7 +1130,7 @@ async fn a_shared_and_an_exclusive_registrant_disagree() {
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .shared_query::<Search, _, _>(|s, _| async move { Ok(Found { value: s.term }) })
+        .shared_query_handler::<Search, _, _>(|s, _| async move { Ok(Found { value: s.term }) })
         .start()
         .await
         .unwrap();
@@ -1131,7 +1138,7 @@ async fn a_shared_and_an_exclusive_registrant_disagree() {
     let exclusive = SnodraMessaging::builder(config("hub-second", &hub.address()))
         .await
         .unwrap()
-        .query::<Search, _, _>(|s, _| async move { Ok(Found { value: s.term }) })
+        .query_handler::<Search, _, _>(|s, _| async move { Ok(Found { value: s.term }) })
         .start()
         .await
         .unwrap();
@@ -1161,7 +1168,7 @@ async fn a_subscription_and_a_plain_query_registrant_disagree() {
     let owner = SnodraMessaging::builder(config("hub-owner", &hub.address()))
         .await
         .unwrap()
-        .shared_subscription_query::<Prices, _, _>(|p, _| async move {
+        .shared_subscription_query_handler::<Prices, _, _>(|p, _| async move {
             Ok(Quote {
                 symbol: p.symbol,
                 price: 1,
@@ -1174,7 +1181,7 @@ async fn a_subscription_and_a_plain_query_registrant_disagree() {
     let plain = SnodraMessaging::builder(config("hub-second", &hub.address()))
         .await
         .unwrap()
-        .shared_query::<PricesQuery, _, _>(|p, _| async move {
+        .shared_query_handler::<PricesQuery, _, _>(|p, _| async move {
             Ok(Quote {
                 symbol: p.symbol,
                 price: 1,
@@ -1245,7 +1252,7 @@ async fn two_hubs_in_one_test_are_two_hubs() {
     let owner = SnodraMessaging::builder(config("hub-owner", &both))
         .await
         .unwrap()
-        .command::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) })
+        .command_handler::<Ping, _, _>(|p, _| async move { Ok(Pong { echoed: p.text }) })
         .start()
         .await
         .unwrap();
@@ -1268,7 +1275,7 @@ async fn two_hubs_in_one_test_are_two_hubs() {
     registered(&caller).await;
     let answer = caller
         .commands()
-        .send_command(&Ping { text: "hi".into() }, Default::default())
+        .send(&Ping { text: "hi".into() }, Default::default())
         .await
         .unwrap();
     assert_eq!(answer.echoed, "hi");
@@ -1519,7 +1526,7 @@ async fn shutdown_closes_the_hub() {
     eventually("the hub's stream is gone", async || {
         matches!(
             app.commands()
-                .send_command(
+                .send(
                     &Ping { text: "x".into() },
                     SendOptions {
                         timeout: Some(Duration::from_millis(200)),
@@ -1578,6 +1585,7 @@ async fn a_unary_reply_ends_a_stream() {
     });
     let sender = caller.sender();
     let items = sender
+        .queries()
         .stream(&RawStream { text: "x".into() }, StreamOptions::default())
         .await
         .expect("the stream opens");

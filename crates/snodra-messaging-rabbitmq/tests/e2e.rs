@@ -16,6 +16,7 @@ use snodra_messaging::config::DeadLetterMode;
 use snodra_messaging::event_store::{
     EventStore, SubscriptionEvent, SubscriptionSpec, dead_letter_source,
 };
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::proto::ProcessorState;
 use snodra_messaging::store::memory::MemoryStore;
 use snodra_messaging::{Config, Event, MessagingError, SnodraMessaging, message_type};
@@ -68,16 +69,19 @@ async fn instance(
         .unwrap()
         .store(Arc::new(store.clone()))
         .event_store(Arc::new(events))
-        .event_in::<Noted, _, _>("audit", move |e, _| {
-            let seen = Arc::clone(&seen);
-            async move {
-                if e.note.starts_with("bad-") {
-                    return Err(MessagingError::Storage("handler failed: boom".into()));
+        .event_handler_with::<Noted, _, _>(
+            EventOptions::new().processing_group("audit"),
+            move |e, _| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    if e.note.starts_with("bad-") {
+                        return Err(MessagingError::Storage("handler failed: boom".into()));
+                    }
+                    seen.lock().unwrap().push((label, e.note));
+                    Ok(())
                 }
-                seen.lock().unwrap().push((label, e.note));
-                Ok(())
-            }
-        })
+            },
+        )
         .start()
         .await
         .unwrap()

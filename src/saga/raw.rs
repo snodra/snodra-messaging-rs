@@ -133,7 +133,7 @@ impl LocalRawCommandSender {
 
     /// Whether this service handles the command type.
     pub fn handles(&self, type_name: &str) -> bool {
-        self.registry.command_handler(type_name).is_some()
+        self.registry.command_handler_for(type_name).is_some()
     }
 
     async fn deliver(
@@ -146,7 +146,7 @@ impl LocalRawCommandSender {
         if let Err(e) = reject_reserved_headers(&options.headers) {
             return classify_failure(&e);
         }
-        let Some(handler) = self.registry.command_handler(type_name).cloned() else {
+        let Some(handler) = self.registry.command_handler_for(type_name).cloned() else {
             return classify_failure(&MessagingError::no_handler(type_name));
         };
         let current = MessageContext::current();

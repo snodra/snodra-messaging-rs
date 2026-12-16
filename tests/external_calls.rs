@@ -136,7 +136,7 @@ const LEASE: Duration = Duration::from_secs(300);
 
 fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter: &Arc<Adapter>) {
     let a = Arc::clone(adapter);
-    registry.idempotent_command::<Print, _, _>(
+    registry.idempotent_command_handler::<Print, _, _>(
         calls,
         IdempotencyKey::default(),
         false,
@@ -150,7 +150,7 @@ fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter
         },
     );
     let a = Arc::clone(adapter);
-    registry.idempotent_command::<PrintSafe, _, _>(
+    registry.idempotent_command_handler::<PrintSafe, _, _>(
         calls,
         IdempotencyKey::Header("idempotency-key"),
         true,
@@ -167,7 +167,7 @@ fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter
     );
     // The key includes the poll attempt, as the long-polling pattern wants.
     let a = Arc::clone(adapter);
-    registry.idempotent_command::<Poll, _, _>(
+    registry.idempotent_command_handler::<Poll, _, _>(
         calls,
         IdempotencyKey::From(|p: &Poll, _| format!("poll:{}:{}", p.job_id, p.attempt)),
         false,
@@ -181,7 +181,7 @@ fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter
     );
     let a = Arc::clone(adapter);
     registry
-        .idempotent_event::<Stamp, _, _>(
+        .idempotent_event_handler::<Stamp, _, _>(
             calls,
             IdempotencyKey::From(|s: &Stamp, _| format!("stamp:{}", s.job_id)),
             false,
@@ -196,7 +196,7 @@ fn register(registry: &mut HandlerRegistry, calls: &ExternalCallsHandle, adapter
         .unwrap();
     // An ordinary handler of the same event, after the adapter: when it fails, stage 1 rolls back.
     let a = Arc::clone(adapter);
-    registry.event::<Stamp, _, _>(move |_, _| {
+    registry.event_handler::<Stamp, _, _>(move |_, _| {
         let a = Arc::clone(&a);
         async move {
             let left = a.fail_stamp_watcher.load(Ordering::SeqCst);
@@ -770,7 +770,7 @@ async fn harness() -> Harness {
     let charges = Arc::new(AtomicUsize::new(0));
     let mut registry = HandlerRegistry::new();
     let c = Arc::clone(&charges);
-    registry.idempotent_command::<Charge, _, _>(
+    registry.idempotent_command_handler::<Charge, _, _>(
         &ex.calls.handle(),
         IdempotencyKey::default(),
         false,

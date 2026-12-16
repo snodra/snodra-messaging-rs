@@ -111,7 +111,7 @@ impl Ek {
         let handlers = Arc::new(Handlers::default());
         let mut registry = HandlerRegistry::new();
         let h = Arc::clone(&handlers);
-        registry.event::<Replied, _, _>(move |e, ctx| {
+        registry.event_handler::<Replied, _, _>(move |e, ctx| {
             let h = Arc::clone(&h);
             async move {
                 h.seen.lock().unwrap().push(e.job_id);

@@ -237,7 +237,8 @@ async fn a_jwt_service_registers_and_serves_a_command_from_a_token_service() {
 
     let invoice = orders
         .sender
-        .send_query(&GetInvoice { id: 7 }, SendOptions::default())
+        .queries()
+        .send(&GetInvoice { id: 7 }, SendOptions::default())
         .await
         .expect("orders may send billing.* to the JWT service");
     assert_eq!(
@@ -265,7 +266,8 @@ async fn a_send_outside_the_service_entry_is_access_denied() {
     registered(&f, &billing).await;
     let denied = billing
         .sender
-        .send_query(&ListItems {}, SendOptions::default())
+        .queries()
+        .send(&ListItems {}, SendOptions::default())
         .await
         .expect_err("the billing entry sends nothing");
     assert!(
@@ -338,7 +340,8 @@ async fn the_session_outlives_the_token_because_the_provider_refreshes_it() {
     );
     let invoice = orders
         .sender
-        .send_query(&GetInvoice { id: 9 }, SendOptions::default())
+        .queries()
+        .send(&GetInvoice { id: 9 }, SendOptions::default())
         .await
         .expect("still serving");
     assert_eq!(invoice.owner, "billing");

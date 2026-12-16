@@ -49,8 +49,8 @@ async fn subscriptions_end_before_the_handler_drain_which_lasts_at_most_five_sec
     let app = SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .subscription_query::<Watch, _, _>(|_, _| async { Ok(()) })
-        .query::<Hang, _, _>(|_, _| async {
+        .subscription_query_handler::<Watch, _, _>(|_, _| async { Ok(()) })
+        .query_handler::<Hang, _, _>(|_, _| async {
             std::future::pending::<()>().await;
             Ok(())
         })

@@ -378,8 +378,11 @@ async fn markers_carry_the_processor_and_the_records_position() {
         topic,
     )
     .await
-    .event::<Noted, _, _>(default.handle())
-    .event_in::<Noted, _, _>("audit", audit.handle())
+    .event_handler::<Noted, _, _>(default.handle())
+    .event_handler_with::<Noted, _, _>(
+        EventOptions::new().processing_group("audit"),
+        audit.handle(),
+    )
     .start()
     .await
     .unwrap();
@@ -438,7 +441,7 @@ async fn a_pause_holds_the_records_everywhere_and_survives_a_restart_until_the_r
     let start = || async {
         builder("svc-pause", &hub.address(), &kafka.bootstrap, &uri, topic)
             .await
-            .event::<Noted, _, _>(handler.handle())
+            .event_handler::<Noted, _, _>(handler.handle())
             .start()
             .await
             .unwrap()
@@ -544,7 +547,10 @@ async fn a_prepare_leaves_the_group_until_the_finish_or_the_lease_expiry() {
     let start = || async {
         builder("svc-lease", &hub.address(), &kafka.bootstrap, &uri, topic)
             .await
-            .event_in::<Noted, _, _>("audit", handler.handle())
+            .event_handler_with::<Noted, _, _>(
+                EventOptions::new().processing_group("audit"),
+                handler.handle(),
+            )
             .start()
             .await
             .unwrap()
@@ -704,9 +710,15 @@ async fn a_reset_to_earliest_replays_the_range_once_without_sagas_or_disallowed_
         let (resets, runs) = (Arc::clone(&resets), Arc::clone(&saga_runs));
         builder("svc-replay", &hub.address(), &kafka.bootstrap, &uri, topic)
             .await
-            .event::<Noted, _, _>(projection.handle())
-            .event_with::<Noted, _, _>(EventOptions::new().disallow_replay(), mailer.handle())
-            .event_in::<Noted, _, _>("audit", audit.handle())
+            .event_handler::<Noted, _, _>(projection.handle())
+            .event_handler_with::<Noted, _, _>(
+                EventOptions::new().disallow_replay(),
+                mailer.handle(),
+            )
+            .event_handler_with::<Noted, _, _>(
+                EventOptions::new().processing_group("audit"),
+                audit.handle(),
+            )
             .saga::<Seen>("c.Seen", move |d| {
                 d.start_on::<Noted>(
                     "note",
@@ -907,7 +919,10 @@ async fn reset_targets_and_refusals() {
         topic,
     )
     .await
-    .event_in::<Noted, _, _>("audit", handler.handle())
+    .event_handler_with::<Noted, _, _>(
+        EventOptions::new().processing_group("audit"),
+        handler.handle(),
+    )
     .reset_handler("audit", move |_| {
         let (fail, panics, count) = (Arc::clone(&fail), Arc::clone(&panics), Arc::clone(&count));
         async move {
@@ -1149,8 +1164,11 @@ async fn the_dead_letters_through_control_requests() {
         topic,
     )
     .await
-    .event::<Noted, _, _>(default.handle())
-    .event_in::<Noted, _, _>("audit", audit.handle())
+    .event_handler::<Noted, _, _>(default.handle())
+    .event_handler_with::<Noted, _, _>(
+        EventOptions::new().processing_group("audit"),
+        audit.handle(),
+    )
     .start()
     .await
     .unwrap();
@@ -1294,8 +1312,8 @@ async fn control_requests_never_hold_the_hub_stream_and_renewals_never_wait() {
         topic,
     )
     .await
-    .command::<Ping, _, _>(|_, _| async { Ok(Pong { pong: true }) })
-    .event::<Noted, _, _>(handler.handle())
+    .command_handler::<Ping, _, _>(|_, _| async { Ok(Pong { pong: true }) })
+    .event_handler::<Noted, _, _>(handler.handle())
     .reset_handler("default", move |_| {
         let (wait, enter) = (Arc::clone(&wait), Arc::clone(&enter));
         async move {
@@ -1436,10 +1454,15 @@ async fn audit_app(
 ) -> SnodraMessaging {
     let mut builder = builder(service, &hub.address(), kafka, uri, topic)
         .await
-        .event_in::<Noted, _, _>("audit", handler.handle());
+        .event_handler_with::<Noted, _, _>(
+            EventOptions::new().processing_group("audit"),
+            handler.handle(),
+        );
     if let Some(once) = once {
-        builder = builder.event_with::<Noted, _, _>(
-            EventOptions::new().processor("audit").disallow_replay(),
+        builder = builder.event_handler_with::<Noted, _, _>(
+            EventOptions::new()
+                .processing_group("audit")
+                .disallow_replay(),
             once.handle(),
         );
     }
@@ -1630,7 +1653,7 @@ async fn a_lease_lost_while_the_reset_handlers_run_stops_the_reset_before_the_ma
         topic,
     )
     .await
-    .event_in::<Noted, _, _>("audit", handler.handle())
+    .event_handler_with::<Noted, _, _>(EventOptions::new().processing_group("audit"), handler.handle())
     .reset_handler("audit", move |_| {
         let thief = thief.clone();
         async move {
@@ -1779,18 +1802,21 @@ async fn replay_range_survives_reassignment() {
                 .unwrap()
                 .store(Arc::new(store))
                 .event_store(Arc::new(events))
-                .event::<Noted, _, _>(move |e, _| {
+                .event_handler::<Noted, _, _>(move |e, _| {
                     seen.lock()
                         .unwrap()
                         .push((instance.to_string(), e.note.clone()));
                     async { Ok(()) }
                 })
-                .event_with::<Noted, _, _>(EventOptions::new().disallow_replay(), move |e, _| {
-                    once.lock()
-                        .unwrap()
-                        .push((instance.to_string(), e.note.clone()));
-                    async { Ok(()) }
-                })
+                .event_handler_with::<Noted, _, _>(
+                    EventOptions::new().disallow_replay(),
+                    move |e, _| {
+                        once.lock()
+                            .unwrap()
+                            .push((instance.to_string(), e.note.clone()));
+                        async { Ok(()) }
+                    },
+                )
                 .start()
                 .await
                 .unwrap()

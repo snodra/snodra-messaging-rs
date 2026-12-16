@@ -23,6 +23,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
 use snodra_messaging::config::DeadLetterMode;
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::processors::{DeadLetters, RetryResult};
 use snodra_messaging::proto::{ProcessorState, ProcessorStatus};
 use snodra_messaging::saga::store::SagaDocument;
@@ -256,7 +257,10 @@ async fn an_invalid_processor_name_fails_the_start_naming_the_handler() {
             .await
             .unwrap();
         let e = builder
-            .event_in::<Placed, _, _>(name, |_, _| async { Ok(()) })
+            .event_handler_with::<Placed, _, _>(
+                EventOptions::new().processing_group(name),
+                |_, _| async { Ok(()) },
+            )
             .start()
             .await
             .err()
@@ -282,8 +286,11 @@ async fn the_admin_api_knows_the_processors_without_a_running_consumer() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("admin")).await)
         .event_store(support::memory_events())
-        .event::<Placed, _, _>(|_, _| async { Ok(()) })
-        .event_in::<Placed, _, _>("audit", |_, _| async { Ok(()) })
+        .event_handler::<Placed, _, _>(|_, _| async { Ok(()) })
+        .event_handler_with::<Placed, _, _>(
+            EventOptions::new().processing_group("audit"),
+            |_, _| async { Ok(()) },
+        )
         .start()
         .await
         .unwrap();
@@ -312,9 +319,12 @@ async fn named_processors_have_their_own_group_and_markers_and_never_hold_each_o
         topic,
     )
     .await
-    .event::<Placed, _, _>(default.handle())
-    .event_in::<Placed, _, _>("audit", audit.handle())
-    .event_in::<Placed, _, _>("mail", mail.handle())
+    .event_handler::<Placed, _, _>(default.handle())
+    .event_handler_with::<Placed, _, _>(
+        EventOptions::new().processing_group("audit"),
+        audit.handle(),
+    )
+    .event_handler_with::<Placed, _, _>(EventOptions::new().processing_group("mail"), mail.handle())
     .saga::<Tracker>("p.Tracker", |d| {
         d.start_on::<Placed>(
             "order",
@@ -431,7 +441,7 @@ async fn a_failing_key_parks_its_later_records_while_other_keys_flow_until_it_is
             .unwrap()
             .store(support::mongo_store(&mongo.uri_for("seq")).await)
             .event_store(support::kafka_events(&kafka.bootstrap))
-            .event::<Placed, _, _>(handler.handle())
+            .event_handler::<Placed, _, _>(handler.handle())
             .saga::<Tracker>("s.Tracker", |d| {
                 d.start_on::<Placed>(
                     "order",
@@ -649,7 +659,7 @@ async fn a_letter_is_written_before_its_offset_is_committed_and_parked_once_on_r
     let start = || async {
         builder("svc-m", &hub.address(), &kafka.bootstrap, &uri, topic)
             .await
-            .event::<Placed, _, _>(handler.handle())
+            .event_handler::<Placed, _, _>(handler.handle())
             .start()
             .await
             .unwrap()
@@ -753,7 +763,7 @@ async fn a_letter_that_cannot_be_written_holds_its_record_but_not_the_poll_loop(
     handler.fail("o-1");
     let app = builder("svc-w", &hub.address(), &kafka.bootstrap, &uri, topic)
         .await
-        .event::<Placed, _, _>(handler.handle())
+        .event_handler::<Placed, _, _>(handler.handle())
         .start()
         .await
         .unwrap();
@@ -848,7 +858,7 @@ async fn mode_topic_produces_to_the_dlt_and_mode_log_skips() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("t")).await)
         .event_store(support::kafka_events(&kafka.bootstrap))
-        .event::<Placed, _, _>(handler.handle())
+        .event_handler::<Placed, _, _>(handler.handle())
         .start()
         .await
         .unwrap();
@@ -958,7 +968,7 @@ async fn mode_topic_produces_to_the_dlt_and_mode_log_skips() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("l")).await)
         .event_store(support::kafka_events(&kafka.bootstrap))
-        .event::<Placed, _, _>(handler.handle())
+        .event_handler::<Placed, _, _>(handler.handle())
         .start()
         .await
         .unwrap();
@@ -1006,7 +1016,10 @@ async fn dead_letter_ids_unchanged_on_kafka() {
     handler.fail("o-bad");
     let app = builder("svc-d", &hub.address(), &kafka.bootstrap, &uri, topic)
         .await
-        .event_in::<Placed, _, _>("audit", handler.handle())
+        .event_handler_with::<Placed, _, _>(
+            EventOptions::new().processing_group("audit"),
+            handler.handle(),
+        )
         .start()
         .await
         .unwrap();

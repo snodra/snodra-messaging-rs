@@ -46,7 +46,8 @@ pub fn router(http: Http) -> Router {
 async fn count_greetings(State(http): State<Http>, Path(name): Path<String>) -> Response {
     match http
         .sender
-        .send_query(&CountGreetings { name }, SendOptions::default())
+        .queries()
+        .send(&CountGreetings { name }, SendOptions::default())
         .await
     {
         Ok(count) => (

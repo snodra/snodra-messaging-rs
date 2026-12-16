@@ -174,7 +174,7 @@ impl Fixture {
         if with_handler {
             let seen = Arc::clone(&self.handlers);
             let fail = Arc::clone(&self.fail_ordinary);
-            registry.event::<Happened, _, _>(move |e, _ctx| {
+            registry.event_handler::<Happened, _, _>(move |e, _ctx| {
                 let seen = Arc::clone(&seen);
                 let fail = Arc::clone(&fail);
                 async move {

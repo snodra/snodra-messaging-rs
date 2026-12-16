@@ -64,7 +64,7 @@ let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
     .store(Arc::new(MongoStore::new(client, db.clone()))) // the outbox, the markers and every other port
     .event_store(events) // where the relay publishes and the processors read
-    .event::<OrderPlaced, _, _>(move |placed, ctx| {
+    .event_handler::<OrderPlaced, _, _>(move |placed, ctx| {
         let orders = db.collection::<mongodb::bson::Document>("orders");
         async move {
             // The handler's writes join the transaction of the event, with its processed-event marker.

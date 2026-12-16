@@ -19,6 +19,7 @@ use snodra_messaging::hub::{
     HubConnection, HubSettings, Inbound, ScatterOptions, SendOptions, Sender, StreamOptions,
     SubscriptionOptions,
 };
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::proto::{self, ServerMessage, reply, server_message};
 use snodra_messaging::schema;
 use snodra_messaging::versions::{
@@ -216,16 +217,19 @@ async fn a_command_and_a_query_carry_both_versions() {
     .await;
     let (sender, conn) = sender_on(&hub).await;
     sender
-        .send_command(&Place {}, SendOptions::default())
+        .commands()
+        .send(&Place {}, SendOptions::default())
         .await
         .unwrap();
     sender
-        .send_query(&Find {}, SendOptions::default())
+        .queries()
+        .send(&Find {}, SendOptions::default())
         .await
         .unwrap();
     // A reply with no version of its own is 1; the header is still explicit.
     sender
-        .send_command(&Quiet {}, SendOptions::default())
+        .commands()
+        .send(&Quiet {}, SendOptions::default())
         .await
         .unwrap();
     let sent = hub.requests().await;
@@ -243,10 +247,15 @@ async fn scatter_gather_streaming_and_subscription_carry_both_versions() {
     let (sender, conn) = sender_on(&hub).await;
     // Nobody serves them: the requests are written, and recorded by the hub, before they fail.
     let _ = sender
+        .queries()
         .scatter_gather(&Find {}, ScatterOptions::default())
         .await;
-    let _ = sender.stream(&Export {}, StreamOptions::default()).await;
     let _ = sender
+        .queries()
+        .stream(&Export {}, StreamOptions::default())
+        .await;
+    let _ = sender
+        .queries()
         .subscribe(&Watch {}, SubscriptionOptions::default())
         .await;
     let sent = hub.requests().await;
@@ -276,8 +285,11 @@ async fn scatter_gather_streaming_and_subscription_carry_both_versions() {
 async fn the_scatter_gather_stream_carries_both_versions() {
     let hub = FakeHub::start().await.without_catalogue();
     let (sender, conn) = sender_on(&hub).await;
-    let mut parts =
-        std::pin::pin!(sender.scatter_gather_stream(&Find {}, ScatterOptions::default()));
+    let mut parts = std::pin::pin!(
+        sender
+            .queries()
+            .scatter_gather_stream(&Find {}, ScatterOptions::default())
+    );
     let _ = parts.next().await;
     let sent = hub.requests().await;
     assert_eq!(
@@ -304,8 +316,12 @@ async fn a_user_header_named_like_a_version_header_is_refused_as_reserved_in_any
             ..SendOptions::default()
         };
         for error in [
-            sender.send_command(&Place {}, options.clone()).await.err(),
-            sender.send_query(&Find {}, options.clone()).await.err(),
+            sender
+                .commands()
+                .send(&Place {}, options.clone())
+                .await
+                .err(),
+            sender.queries().send(&Find {}, options.clone()).await.err(),
             match sender
                 .send_raw(
                     "v.Place",
@@ -347,7 +363,7 @@ async fn the_library_never_sends_a_user_value_in_place_of_its_version() {
         headers: HashMap::from([("x-other".to_string(), "kept".to_string())]),
         ..SendOptions::default()
     };
-    sender.send_command(&Place {}, options).await.unwrap();
+    sender.commands().send(&Place {}, options).await.unwrap();
     let sent = hub.requests().await;
     assert_eq!(sent[0].headers["x-other"], "kept");
     assert_eq!(versions_of(&sent[0]), pair("3", "2"));
@@ -403,14 +419,14 @@ async fn the_in_process_path_carries_both_versions_too() {
                 .await
                 .unwrap(),
         )
-        .command::<Place, _, _>(move |_, ctx: MessageContext| {
+        .command_handler::<Place, _, _>(move |_, ctx: MessageContext| {
             let a = Arc::clone(&a);
             async move {
                 a.lock().unwrap().push(("place".into(), ctx.headers));
                 Ok(Reply2 { n: 1 })
             }
         })
-        .query::<Find, _, _>(move |_, ctx: MessageContext| {
+        .query_handler::<Find, _, _>(move |_, ctx: MessageContext| {
             let b = Arc::clone(&b);
             async move {
                 b.lock().unwrap().push(("find".into(), ctx.headers));
@@ -420,12 +436,12 @@ async fn the_in_process_path_carries_both_versions_too() {
         .start()
         .await
         .unwrap();
-    app.sender()
-        .send_command(&Place {}, SendOptions::default())
+    app.commands()
+        .send(&Place {}, SendOptions::default())
         .await
         .unwrap();
-    app.sender()
-        .send_query(&Find {}, SendOptions::default())
+    app.queries()
+        .send(&Find {}, SendOptions::default())
         .await
         .unwrap();
     assert!(hub.requests().await.is_empty(), "answered in-process");
@@ -438,8 +454,8 @@ async fn the_in_process_path_carries_both_versions_too() {
     assert_eq!(get("find", RESPONSE_VERSION_HEADER), "2");
     // And the reserved names are refused on the local path too.
     let refused = app
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &Place {},
             SendOptions {
                 headers: HashMap::from([("Snodra-Schema-Version".into(), "9".into())]),
@@ -528,20 +544,23 @@ async fn consumer_app(
                 .await
                 .unwrap(),
         )
-        .event::<Ticked, _, _>(move |e, _| {
+        .event_handler::<Ticked, _, _>(move |e, _| {
             let d = Arc::clone(&d);
             async move {
                 d.default.lock().unwrap().push(e.n);
                 Ok(())
             }
         })
-        .event_in::<Ticked, _, _>("audit", move |e, _| {
-            let a = Arc::clone(&a);
-            async move {
-                a.audit.lock().unwrap().push(e.n);
-                Ok(())
-            }
-        })
+        .event_handler_with::<Ticked, _, _>(
+            EventOptions::new().processing_group("audit"),
+            move |e, _| {
+                let a = Arc::clone(&a);
+                async move {
+                    a.audit.lock().unwrap().push(e.n);
+                    Ok(())
+                }
+            },
+        )
         .start()
         .await
         .unwrap()
@@ -651,7 +670,7 @@ async fn an_absent_header_reads_as_version_one() {
                 .await
                 .unwrap(),
         )
-        .event::<Plainly, _, _>(move |e, _| {
+        .event_handler::<Plainly, _, _>(move |e, _| {
             let h = Arc::clone(&h);
             async move {
                 h.lock().unwrap().push(e.n);
@@ -684,7 +703,7 @@ async fn a_malformed_header_is_an_invalid_record_and_goes_the_invalid_record_pat
                 .await
                 .unwrap(),
         )
-        .event::<Plainly, _, _>(move |e, _| {
+        .event_handler::<Plainly, _, _>(move |e, _| {
             let h = Arc::clone(&h);
             async move {
                 h.lock().unwrap().push(e.n);
@@ -881,7 +900,7 @@ async fn a_partner_source_overwrites_the_version_and_skips_another_one() {
     let consumed: Arc<Mutex<Vec<(u32, String)>>> = Arc::default();
     let c = Arc::clone(&consumed);
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
-    registry.event::<Ticked, _, _>(move |e, ctx| {
+    registry.event_handler::<Ticked, _, _>(move |e, ctx| {
         let c = Arc::clone(&c);
         async move {
             c.lock()
@@ -956,7 +975,7 @@ async fn the_webhook_ingress_overwrites_the_version_and_skips_another_one_rate_l
     let consumed: Arc<Mutex<Vec<String>>> = Arc::default();
     let c = Arc::clone(&consumed);
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
-    registry.event::<Ticked, _, _>(move |e, ctx| {
+    registry.event_handler::<Ticked, _, _>(move |e, ctx| {
         let c = Arc::clone(&c);
         async move {
             c.lock().unwrap().push(format!(
@@ -1018,7 +1037,7 @@ async fn the_webhook_ingress_overwrites_the_version_and_skips_another_one_rate_l
 async fn the_skipped_version_table_is_bounded_per_instance_through_the_dispatcher() {
     let stores = InMemoryStores::new();
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
-    registry.event::<Ticked, _, _>(|_, _| async { Ok(()) });
+    registry.event_handler::<Ticked, _, _>(|_, _| async { Ok(()) });
     let dispatcher = snodra_messaging::events::LocalEventDispatcher::new(
         Some(Arc::new(stores.store().clone())),
         Arc::new(registry),
@@ -1050,7 +1069,7 @@ async fn app_with_letters(stores: &InMemoryStores) -> (SnodraMessaging, Arc<Mute
     let f = Arc::clone(&fail);
     let app = stores
         .install(SnodraMessaging::builder(config).await.unwrap())
-        .event::<Ticked, _, _>(move |e, _| {
+        .event_handler::<Ticked, _, _>(move |e, _| {
             let (h, f) = (Arc::clone(&h), Arc::clone(&f));
             async move {
                 if e.n >= 100 && f.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1325,7 +1344,7 @@ async fn a_skipped_retry_whose_delete_finds_no_letter_answers_not_found() {
     let letter = stores.dead_letters().await.unwrap()[0].id.clone();
     set_letter_version(&stores, &letter, Some("1")).await;
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
-    registry.event::<Ticked, _, _>(|_, _| async { Ok(()) });
+    registry.event_handler::<Ticked, _, _>(|_, _| async { Ok(()) });
     let dispatcher = Arc::new(LocalEventDispatcher::new(
         Some(Arc::new(stores.store().clone())),
         Arc::new(registry),

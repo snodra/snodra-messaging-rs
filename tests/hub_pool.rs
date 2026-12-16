@@ -317,7 +317,8 @@ async fn unkeyed_requests_round_robin_over_live_hubs_and_skip_a_dead_one() {
     all_registered(&c, &["hub-a", "hub-b"]).await;
     for _ in 0..10 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .unwrap();
     }
@@ -327,7 +328,8 @@ async fn unkeyed_requests_round_robin_over_live_hubs_and_skip_a_dead_one() {
     all_registered(&c, &["hub-a"]).await;
     for _ in 0..6 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .expect("hub-a takes everything while hub-b reconnects");
     }
@@ -357,7 +359,7 @@ async fn keyed_requests_go_to_the_rendezvous_hub_and_move_only_when_it_leaves() 
                 routing_key: Some(key.clone()),
                 ..Default::default()
             };
-            c.sender.send_command(&Ping {}, opts).await.unwrap();
+            c.sender.commands().send(&Ping {}, opts).await.unwrap();
         }
         let at = |reqs: Vec<proto::Request>| -> Vec<String> {
             reqs.into_iter().map(|r| r.routing_key).collect()
@@ -387,7 +389,7 @@ async fn keyed_requests_go_to_the_rendezvous_hub_and_move_only_when_it_leaves() 
             routing_key: Some(key.clone()),
             ..Default::default()
         };
-        c.sender.send_command(&Ping {}, opts).await.unwrap();
+        c.sender.commands().send(&Ping {}, opts).await.unwrap();
     }
     assert_eq!(
         b.requests().await.len(),
@@ -409,7 +411,8 @@ async fn a_request_not_written_when_its_hub_drops_is_sent_to_another_hub() {
     conns[1].sever_writes(); // ... and hub-b too for one of the tries below
     let err = c
         .sender
-        .send_command(&Ping {}, SendOptions::default())
+        .commands()
+        .send(&Ping {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -437,7 +440,8 @@ async fn a_request_not_written_when_its_hub_drops_is_sent_to_another_hub() {
             ..Default::default()
         };
         c.sender
-            .send_command(&Ping {}, opts)
+            .commands()
+            .send(&Ping {}, opts)
             .await
             .expect("failed over to hub-b transparently");
     }
@@ -467,7 +471,7 @@ async fn a_request_written_before_its_hub_drops_is_connection_lost() {
     };
     let command = tokio::spawn({
         let (sender, opts) = (Arc::clone(&c.sender), opts.clone());
-        async move { sender.send_command(&Ping {}, opts).await }
+        async move { sender.commands().send(&Ping {}, opts).await }
     });
     let query = tokio::spawn({
         let sender = Arc::clone(&c.sender);
@@ -475,7 +479,7 @@ async fn a_request_written_before_its_hub_drops_is_connection_lost() {
             retry: Some(RetryPolicy::default()),
             ..opts
         };
-        async move { sender.send_query(&Look {}, opts).await }
+        async move { sender.queries().send(&Look {}, opts).await }
     });
     eventually("both written to hub-a", async || {
         a.requests().await.len() == 2
@@ -539,7 +543,7 @@ async fn requests_still_buffered_when_a_stream_is_lost_go_to_another_hub() {
                 let blob = Blob {
                     data: "x".repeat(256 * 1024),
                 };
-                sender.send_command(&blob, opts).await
+                sender.commands().send(&blob, opts).await
             })
         })
         .collect();
@@ -610,7 +614,7 @@ async fn no_move_starts_after_the_callers_timeout() {
                 let blob = Blob {
                     data: "x".repeat(256 * 1024),
                 };
-                sender.send_command(&blob, opts).await
+                sender.commands().send(&blob, opts).await
             })
         })
         .collect();
@@ -657,7 +661,8 @@ async fn two_addresses_of_one_hub_keep_one_connection() {
     assert_eq!(c.pool.hub_ids(), ["hub-x"]);
     for _ in 0..4 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .unwrap();
     }
@@ -743,7 +748,8 @@ async fn a_parked_address_is_connected_again_once_its_owner_leaves_dns() {
     })
     .await;
     c.sender
-        .send_command(&Ping {}, SendOptions::default())
+        .commands()
+        .send(&Ping {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(parked.requests().await.len(), 1);
@@ -849,7 +855,8 @@ async fn two_targets_of_one_replacing_hub_settle_without_ping_pong() {
     );
     for _ in 0..4 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .unwrap();
     }
@@ -1036,7 +1043,8 @@ async fn a_dns_target_follows_the_resolution_and_drains_a_vanished_hub() {
     all_registered(&c, &["hub-b"]).await;
     for _ in 0..3 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .unwrap();
     }
@@ -1217,7 +1225,8 @@ async fn no_handler_from_one_hub_fails_over_to_the_other_live_hubs() {
     all_registered(&c, &["hub-a", "hub-b"]).await;
     for _ in 0..6 {
         c.sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .expect("hub-b can deliver");
     }
@@ -1232,7 +1241,8 @@ async fn no_handler_from_one_hub_fails_over_to_the_other_live_hubs() {
         .find(|k| rendezvous_score("hub-a", k) > rendezvous_score("hub-b", k))
         .unwrap();
     c.sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 routing_key: Some(key),
@@ -1243,7 +1253,8 @@ async fn no_handler_from_one_hub_fails_over_to_the_other_live_hubs() {
         .expect("a keyed command fails over as well");
     // A query, the same.
     c.sender
-        .send_query(&Look {}, SendOptions::default())
+        .queries()
+        .send(&Look {}, SendOptions::default())
         .await
         .expect("a query fails over");
     c.shutdown().await;
@@ -1276,7 +1287,8 @@ async fn the_last_hubs_no_handler_message_names_the_live_versions() {
     all_registered(&c, &["hub-a", "hub-b"]).await;
     let error = c
         .sender
-        .send_command(&Ping {}, SendOptions::default())
+        .commands()
+        .send(&Ping {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -1300,7 +1312,8 @@ async fn with_no_owner_anywhere_every_hub_is_tried_once_and_no_handler_comes_bac
         let started = std::time::Instant::now();
         let error = c
             .sender
-            .send_command(&Ping {}, SendOptions::default())
+            .commands()
+            .send(&Ping {}, SendOptions::default())
             .await
             .expect_err("nobody handles it");
         assert!(
@@ -1447,6 +1460,7 @@ async fn no_move_after_the_timeout(kind: Call) {
             tokio::spawn(async move {
                 match kind {
                     Call::Gather => sender
+                        .queries()
                         .scatter_gather(
                             &BlobFind { data },
                             snodra_messaging::hub::ScatterOptions {
@@ -1461,7 +1475,7 @@ async fn no_move_after_the_timeout(kind: Call) {
                             timeout,
                             ..Default::default()
                         };
-                        match sender.stream_owned(&BlobRows { data }, options).await {
+                        match sender.queries().stream(&BlobRows { data }, options).await {
                             Ok(mut rows) => {
                                 use futures::StreamExt;
                                 match rows.next().await {
@@ -1473,6 +1487,7 @@ async fn no_move_after_the_timeout(kind: Call) {
                         }
                     }
                     Call::Subscribe => sender
+                        .queries()
                         .subscribe(
                             &BlobWatch { data },
                             snodra_messaging::SubscriptionOptions {
@@ -1542,6 +1557,7 @@ async fn call_once(
     let data = String::new();
     match kind {
         Call::Gather => sender
+            .queries()
             .scatter_gather(
                 &BlobFind { data },
                 snodra_messaging::hub::ScatterOptions {
@@ -1557,11 +1573,13 @@ async fn call_once(
                 ..Default::default()
             };
             sender
-                .stream_owned(&BlobRows { data }, options)
+                .queries()
+                .stream(&BlobRows { data }, options)
                 .await
                 .map(|_| ())
         }
         Call::Subscribe => sender
+            .queries()
             .subscribe(
                 &BlobWatch { data },
                 snodra_messaging::SubscriptionOptions {
@@ -1585,7 +1603,8 @@ async fn a_send_waits_for_a_hub_to_come_up_within_its_deadline() {
     let started = std::time::Instant::now();
     let call = tokio::spawn(async move {
         sender
-            .send_command(
+            .commands()
+            .send(
                 &Ping {},
                 SendOptions {
                     timeout: Some(Duration::from_secs(5)),
@@ -1612,7 +1631,8 @@ async fn with_no_hub_every_call_fails_as_never_sent_at_its_deadline() {
     let started = std::time::Instant::now();
     let unary = c
         .sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 timeout: Some(timeout),
@@ -1665,7 +1685,8 @@ async fn a_request_moved_after_no_handler_carries_its_full_timeout() {
     let c = client(settings(addresses(&[&a, &b]))).await;
     all_registered(&c, &["hub-a", "hub-b"]).await;
     c.sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 routing_key: Some(key_preferring("hub-a", "hub-b")),
@@ -1693,7 +1714,8 @@ async fn a_no_handler_after_the_deadline_with_a_hub_untried_is_hub_unavailable()
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
-            .send_command(
+            .commands()
+            .send(
                 &Ping {},
                 SendOptions {
                     routing_key: Some(key_preferring("hub-a", "hub-b")),
@@ -1733,7 +1755,8 @@ async fn no_handler_and_a_hub_that_does_not_take_the_write_is_no_handler_at_once
     let started = std::time::Instant::now();
     let e = c
         .sender
-        .send_command(
+        .commands()
+        .send(
             &Ping {},
             SendOptions {
                 routing_key: Some(key_preferring("hub-a", "hub-b")),
@@ -1767,7 +1790,8 @@ async fn a_call_waiting_for_a_hub_fails_at_once_when_the_pool_is_turned_off() {
     let started = std::time::Instant::now();
     let call = tokio::spawn(async move {
         sender
-            .send_command(
+            .commands()
+            .send(
                 &Ping {},
                 SendOptions {
                     timeout: Some(Duration::from_secs(5)),
@@ -1810,7 +1834,7 @@ async fn app_on(
     snodra_messaging::SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .command::<Handled, _, _>(move |_, _| {
+        .command_handler::<Handled, _, _>(move |_, _| {
             let handler = Arc::clone(&handler);
             async move {
                 handler().await;

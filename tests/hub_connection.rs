@@ -116,9 +116,9 @@ async fn the_register_declares_the_subscription_types() {
     let hub = FakeHub::start().await.without_catalogue();
     let (conn, _rx) = connection(settings(hub.address(), 50, 500));
     let mut registry = snodra_messaging::hub::HandlerRegistry::new();
-    registry.subscription_query::<Watch, _, _>(|_, _| async { Ok(()) });
-    registry.shared_subscription_query::<SharedWatch, _, _>(|_, _| async { Ok(()) });
-    registry.query::<Lookup, _, _>(|_, _| async { Ok(()) });
+    registry.subscription_query_handler::<Watch, _, _>(|_, _| async { Ok(()) });
+    registry.shared_subscription_query_handler::<SharedWatch, _, _>(|_, _| async { Ok(()) });
+    registry.query_handler::<Lookup, _, _>(|_, _| async { Ok(()) });
     conn.set_registered_types(registry.registered_types());
     conn.start();
     assert!(conn.await_registered(Duration::from_secs(5)).await);

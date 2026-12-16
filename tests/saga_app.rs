@@ -154,7 +154,11 @@ async fn an_event_starts_a_saga_whose_command_reaches_the_idempotent_adapter_and
                     )?;
                     // The second banner waits long enough for its webhook.
                     let wait = if e.text == "again" { 120 } else { 1 };
-                    ctx.schedule_after(Duration::from_secs(wait), "banner-timeout", None::<&()>)?;
+                    ctx.deadlines().schedule(
+                        Duration::from_secs(wait),
+                        "banner-timeout",
+                        None::<&()>,
+                    )?;
                     Ok(())
                 },
             )
@@ -163,7 +167,7 @@ async fn an_event_starts_a_saga_whose_command_reaches_the_idempotent_adapter_and
                 |e| Some(e.job_id.clone()),
                 |s, _, ctx| {
                     s.printed = true;
-                    ctx.cancel_all("banner-timeout");
+                    ctx.deadlines().cancel_all("banner-timeout");
                     Ok(())
                 },
             )
@@ -208,13 +212,17 @@ async fn an_event_starts_a_saga_whose_command_reaches_the_idempotent_adapter_and
                 )?))
             },
         )
-        .idempotent_command::<PrintBanner, _, _>(IdempotencyKey::default(), false, move |_, ctx| {
-            let recorded = Arc::clone(&recorded);
-            async move {
-                recorded.lock().unwrap().push(ctx);
-                Ok(())
-            }
-        })
+        .idempotent_command_handler::<PrintBanner, _, _>(
+            IdempotencyKey::default(),
+            false,
+            move |_, ctx| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push(ctx);
+                    Ok(())
+                }
+            },
+        )
         .start()
         .await
         .unwrap();
@@ -435,7 +443,7 @@ async fn a_service_without_sagas_adapters_or_sources_builds_none_of_it() {
     let app = SnodraMessaging::builder(config(&hub.address()))
         .await
         .unwrap()
-        .command::<PrintBanner, _, _>(|_, _| async { Ok(()) })
+        .command_handler::<PrintBanner, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -497,9 +505,11 @@ async fn a_service_without_sagas_adapters_or_sources_builds_none_of_it() {
         .await
         .unwrap()
         .store(support::mongo_store_bare(&uri).await)
-        .idempotent_command::<PrintBanner, _, _>(IdempotencyKey::default(), false, |_, _| async {
-            Ok::<(), MessagingError>(())
-        })
+        .idempotent_command_handler::<PrintBanner, _, _>(
+            IdempotencyKey::default(),
+            false,
+            |_, _| async { Ok::<(), MessagingError>(()) },
+        )
         .start()
         .await
         .unwrap();

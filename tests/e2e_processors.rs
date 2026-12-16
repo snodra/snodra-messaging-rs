@@ -12,6 +12,7 @@ use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::{Config, Event, MessagingError, SnodraMessaging, message_type};
 use support::containers::{HubOptions, hub_with};
 
@@ -54,16 +55,19 @@ async fn the_hub_shows_the_processors_their_letters_and_their_lag() {
         .unwrap()
         .store(support::mongo_store(&mongo.uri_for("e2e")).await)
         .event_store(support::kafka_events(&kafka.bootstrap))
-        .event::<Ordered, _, _>(|_, _| async { Ok(()) })
-        .event_in::<Ordered, _, _>("orders", move |e, _| {
-            let fail = Arc::clone(&fail);
-            async move {
-                if *fail.lock().unwrap() && e.order == "o-1" {
-                    return Err(MessagingError::Storage("handler failed: boom".into()));
+        .event_handler::<Ordered, _, _>(|_, _| async { Ok(()) })
+        .event_handler_with::<Ordered, _, _>(
+            EventOptions::new().processing_group("orders"),
+            move |e, _| {
+                let fail = Arc::clone(&fail);
+                async move {
+                    if *fail.lock().unwrap() && e.order == "o-1" {
+                        return Err(MessagingError::Storage("handler failed: boom".into()));
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-        })
+            },
+        )
         .start()
         .await
         .unwrap();

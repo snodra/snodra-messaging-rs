@@ -47,7 +47,7 @@ secret), `PRINTER_REPLY_WEBHOOK` (default `http://localhost:<port>/printer/webho
 
 ## The audit processor and the dead letters
 
-service-c runs a named event processor, `audit` (`src/audit.rs`): `builder.event_in::<ShoutAudit, _, _>("audit", ...)`, its own
+service-c runs a named event processor, `audit` (`src/audit.rs`): `builder.event_handler_with::<ShoutAudit, _, _>(EventOptions::new().processing_group("audit"), ...)`, its own
 Kafka consumer in the group `service-c.audit` with the markers `processor:audit:<eventId>` and its own dead letters
 (`default`'s are `service-c.default` and `processor:default:<eventId>`). `examples.ShoutAudit` (`{key, text, at}`) is service-c's own type: service-b's
 `examples.AuditNote` is another, so each service audits only its own notes.
@@ -62,7 +62,7 @@ Kafka consumer in the group `service-c.audit` with the markers `processor:audit:
   `DELETE /audit/dead-letters/{id}` call `app.dead_letters()`: `list`, `count`, `retry`, `retry_all` and `discard`. Same paths and
   JSON as service-b's; the sandbox is closed, a real service puts its own authorization in front of such endpoints.
 - Processor control: the hub pauses, resumes and resets `audit` (its HTTP API with the write token). The
-  processor has a second handler, registered with `EventOptions::new().processor("audit").disallow_replay()`, and a reset
+  processor has a second handler, registered with `EventOptions::new().processing_group("audit").disallow_replay()`, and a reset
   handler: `GET /audit/resets` lists the resets that replayed something as the reset handler saw them
   (`[{"operationId","target","ranges":[{"partition","from","until"}]}]`, `target` `earliest`, `latest`, `timestamp <ms>` or
   `offsets {<partition>=<offset>, ...}`), `GET /audit/notified` the notes the second handler handled (`[{"key","text","at"}]`;

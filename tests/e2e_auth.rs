@@ -232,7 +232,8 @@ async fn a_service_with_the_right_token_registers_over_tls_and_serves_a_query() 
 
     let invoice = orders
         .sender
-        .send_query(&GetInvoice { id: 7 }, SendOptions::default())
+        .queries()
+        .send(&GetInvoice { id: 7 }, SendOptions::default())
         .await
         .expect("orders may send billing.* to the billing service over TLS");
     assert_eq!(
@@ -329,7 +330,8 @@ async fn a_send_outside_the_acl_is_access_denied() {
     assert!(orders.conn.await_registered(Duration::from_secs(15)).await);
     let denied = orders
         .sender
-        .send_query(&ListItems {}, SendOptions::default())
+        .queries()
+        .send(&ListItems {}, SendOptions::default())
         .await
         .expect_err("inventory.* is outside orders' send list");
     assert!(
@@ -395,7 +397,8 @@ async fn a_hub_in_mode_off_ignores_the_token_a_client_sends() {
 
     let invoice = orders
         .sender
-        .send_query(&GetInvoice { id: 9 }, SendOptions::default())
+        .queries()
+        .send(&GetInvoice { id: 9 }, SendOptions::default())
         .await
         .expect("no ACL applies in mode off");
     assert_eq!(

@@ -51,7 +51,7 @@ fn charge_saga(broken: &Arc<AtomicBool>) -> SagaType {
             |e| Some(e.order_id.clone()),
             |s, e, ctx| {
                 s.order_id = Some(e.order_id.clone());
-                ctx.schedule_after(
+                ctx.deadlines().schedule(
                     Duration::from_secs(e.seconds),
                     "charge-timeout",
                     None::<&()>,
@@ -383,7 +383,7 @@ async fn adapter_calls_are_counted_by_handler_and_outcome() {
     )
     .unwrap();
     let mut registry = HandlerRegistry::new();
-    registry.idempotent_command::<Print, _, _>(
+    registry.idempotent_command_handler::<Print, _, _>(
         &calls.handle(),
         IdempotencyKey::default(),
         false,

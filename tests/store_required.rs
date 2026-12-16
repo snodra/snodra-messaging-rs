@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use snodra_messaging::MessageSchema;
+use snodra_messaging::processors::EventOptions;
 use snodra_messaging::proto::{self, reply, server_message};
 use snodra_messaging::{
     Command, Config, Event, Query, SnodraMessaging, SnodraMessagingBuilder, message_type,
@@ -73,7 +74,7 @@ async fn event_handler_without_store_fails_at_build() {
     let message = refused(
         builder("127.0.0.1:1")
             .await
-            .event::<Happened, _, _>(|_, _| async { Ok(()) }),
+            .event_handler::<Happened, _, _>(|_, _| async { Ok(()) }),
     )
     .await;
     assert_eq!(
@@ -83,7 +84,10 @@ async fn event_handler_without_store_fails_at_build() {
     let message = refused(
         builder("127.0.0.1:1")
             .await
-            .event_in::<Happened, _, _>("projections", |_, _| async { Ok(()) }),
+            .event_handler_with::<Happened, _, _>(
+                EventOptions::new().processing_group("projections"),
+                |_, _| async { Ok(()) },
+            ),
     )
     .await;
     assert_eq!(
@@ -116,8 +120,8 @@ async fn commands_and_queries_need_no_store() {
     let hub = FakeHub::start().await;
     let app = builder(&hub.address())
         .await
-        .command::<Shout, _, _>(|c, _| async move { Ok(c.text.to_uppercase()) })
-        .query::<Reverse, _, _>(|q, _| async move { Ok(q.text.chars().rev().collect()) })
+        .command_handler::<Shout, _, _>(|c, _| async move { Ok(c.text.to_uppercase()) })
+        .query_handler::<Reverse, _, _>(|q, _| async move { Ok(q.text.chars().rev().collect()) })
         .start()
         .await
         .expect("a service of commands and queries starts without a store");
@@ -201,7 +205,7 @@ async fn start_prepares_the_store_schema_unless_turned_off() {
             .await
             .unwrap()
             .store(support::mongo_store_bare(&uri).await)
-            .command::<Shout, _, _>(|c, _| async move { Ok(c.text) })
+            .command_handler::<Shout, _, _>(|c, _| async move { Ok(c.text) })
             .start()
             .await
             .unwrap()
@@ -266,7 +270,7 @@ async fn event_handler_without_event_store_fails_at_build() {
     let message = refused(
         builder_without_event_store("127.0.0.1:1")
             .await
-            .event::<Happened, _, _>(|_, _| async { Ok(()) }),
+            .event_handler::<Happened, _, _>(|_, _| async { Ok(()) }),
     )
     .await;
     assert_eq!(
@@ -276,7 +280,10 @@ async fn event_handler_without_event_store_fails_at_build() {
     let message = refused(
         builder_without_event_store("127.0.0.1:1")
             .await
-            .event_in::<Happened, _, _>("projections", |_, _| async { Ok(()) }),
+            .event_handler_with::<Happened, _, _>(
+                EventOptions::new().processing_group("projections"),
+                |_, _| async { Ok(()) },
+            ),
     )
     .await;
     assert_eq!(
@@ -315,7 +322,7 @@ async fn publishing_without_event_store_fails() {
     let hub = FakeHub::start().await;
     let app = builder_without_event_store(&hub.address())
         .await
-        .command::<Shout, _, _>(|c, _| async move { Ok(c.text) })
+        .command_handler::<Shout, _, _>(|c, _| async move { Ok(c.text) })
         .start()
         .await
         .expect("commands need no event store");
@@ -347,7 +354,7 @@ async fn dead_letter_mode_event_store_needs_the_capability() {
             .unwrap()
             .store(support::mongo_store_unreached().await)
             .event_store(events)
-            .event::<Happened, _, _>(|_, _| async { Ok(()) }),
+            .event_handler::<Happened, _, _>(|_, _| async { Ok(()) }),
     )
     .await;
     assert!(
@@ -372,7 +379,7 @@ async fn the_in_memory_stores_warn_that_they_are_not_durable() {
         .await
         .store(std::sync::Arc::new(MemoryStore::new()))
         .event_store(std::sync::Arc::new(support::event_store::Log::full()))
-        .event::<Happened, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Happened, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -391,7 +398,7 @@ async fn the_in_memory_stores_warn_that_they_are_not_durable() {
         .await
         .store(std::sync::Arc::new(MemoryStore::new()))
         .event_store(std::sync::Arc::new(MemoryEventStore::default()))
-        .event::<Happened, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Happened, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();

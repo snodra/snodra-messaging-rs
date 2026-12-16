@@ -54,7 +54,7 @@ pub fn handlers(builder: SnodraMessagingBuilder, store: SqlxStore) -> SnodraMess
     let txs = store.tx();
     builder
         .store(Arc::new(store))
-        .command::<PlaceOrder, _, _>(move |order, _ctx| {
+        .command_handler::<PlaceOrder, _, _>(move |order, _ctx| {
             let (events, txs) = (events.clone(), Arc::clone(&txs));
             async move {
                 let mut tx = txs.begin().await?;
@@ -95,7 +95,7 @@ pub fn handlers(builder: SnodraMessagingBuilder, store: SqlxStore) -> SnodraMess
                 }
             }
         })
-        .event::<OrderPlaced, _, _>(|placed, ctx| async move {
+        .event_handler::<OrderPlaced, _, _>(|placed, ctx| async move {
             let mut tx = ctx.tx.lock().await;
             sqlx::query("UPDATE orders SET status = 'CONFIRMED' WHERE id = $1")
                 .bind(&placed.id)

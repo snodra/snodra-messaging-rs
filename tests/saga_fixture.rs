@@ -73,8 +73,11 @@ fn payment_saga(d: SagaDefinition<Payment>) -> SagaDefinition<Payment> {
             },
             None,
         )?;
-        s.timeout_deadline =
-            Some(ctx.schedule_after::<()>(Duration::from_secs(15 * 60), "charge-timeout", None)?);
+        s.timeout_deadline = Some(ctx.deadlines().schedule::<()>(
+            Duration::from_secs(15 * 60),
+            "charge-timeout",
+            None,
+        )?);
         Ok(())
     })
     .on::<ChargeSucceeded>(
@@ -82,7 +85,7 @@ fn payment_saga(d: SagaDefinition<Payment>) -> SagaDefinition<Payment> {
         |e| Some(e.payment_ref.clone()),
         |s, _, ctx| {
             if let Some(id) = &s.timeout_deadline {
-                ctx.cancel(id);
+                ctx.deadlines().cancel(id);
             }
             Ok(())
         },
@@ -148,7 +151,8 @@ fn poller_saga(d: SagaDefinition<Poller>) -> SagaDefinition<Poller> {
         if let Some(source) = source {
             ctx.publish(&SourceSeen { source }, None)?;
         }
-        ctx.schedule_after::<()>(Duration::from_secs(2), "poll", None)?;
+        ctx.deadlines()
+            .schedule::<()>(Duration::from_secs(2), "poll", None)?;
         Ok(())
     })
     .on_deadline::<IgnoredAny>("poll", |s, _, ctx| {
@@ -160,7 +164,8 @@ fn poller_saga(d: SagaDefinition<Poller>) -> SagaDefinition<Poller> {
             None,
         )?;
         if s.polls < 3 {
-            ctx.schedule_after::<()>(Duration::from_secs(2), "poll", None)?;
+            ctx.deadlines()
+                .schedule::<()>(Duration::from_secs(2), "poll", None)?;
         } else {
             ctx.end();
         }

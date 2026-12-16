@@ -900,20 +900,23 @@ async fn a_request_outside_the_acl_is_access_denied_in_every_mode_and_never_retr
 
     denied(
         sender
-            .send_command(&Do {}, SendOptions::default())
+            .commands()
+            .send(&Do {}, SendOptions::default())
             .await
             .unwrap_err(),
     );
     assert_eq!(hub.requests().await.len(), 1, "command retried");
     denied(
         sender
-            .send_query(&Ask {}, SendOptions::default())
+            .queries()
+            .send(&Ask {}, SendOptions::default())
             .await
             .unwrap_err(),
     );
     assert_eq!(hub.requests().await.len(), 2, "query retried");
     denied(
         sender
+            .queries()
             .scatter_gather(&Ask {}, ScatterOptions::default())
             .await
             .unwrap_err(),
@@ -921,6 +924,7 @@ async fn a_request_outside_the_acl_is_access_denied_in_every_mode_and_never_retr
     assert_eq!(hub.requests().await.len(), 3, "scatter retried");
     denied(
         sender
+            .queries()
             .stream(&Rows {}, StreamOptions::default())
             .await
             .err()
@@ -929,6 +933,7 @@ async fn a_request_outside_the_acl_is_access_denied_in_every_mode_and_never_retr
     assert_eq!(hub.requests().await.len(), 4, "stream retried");
     denied(
         sender
+            .queries()
             .subscribe(&Watch {}, SubscriptionOptions::default())
             .await
             .err()
@@ -959,7 +964,8 @@ async fn a_permissive_hub_routes_a_request_outside_the_acl() {
     .await;
     let (sender, conn) = caller(&hub, &token, None).await;
     sender
-        .send_command(&Do {}, SendOptions::default())
+        .commands()
+        .send(&Do {}, SendOptions::default())
         .await
         .expect("permissive allows it");
     assert!(

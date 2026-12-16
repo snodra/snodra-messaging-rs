@@ -201,8 +201,8 @@ async fn guarded(
     snodra_messaging::SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .command::<Open, _, _>(|_, _| async { Ok(()) })
-        .command::<Guarded, _, _>(|_, _| async { Ok(()) })
+        .command_handler::<Open, _, _>(|_, _| async { Ok(()) })
+        .command_handler::<Guarded, _, _>(|_, _| async { Ok(()) })
         .requires::<Guarded>(Guard::authenticated())
         .start()
         .await
@@ -225,7 +225,7 @@ async fn a_guarded_handler_without_a_jwks_is_a_startup_error() {
     snodra_messaging::SnodraMessaging::builder(app_config())
         .await
         .unwrap()
-        .command::<Open, _, _>(|_, _| async { Ok(()) })
+        .command_handler::<Open, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap()
@@ -312,7 +312,7 @@ async fn a_message_guard_reads_the_decoded_message() {
     let ran = Arc::new(AtomicUsize::new(0));
     let mut registry = HandlerRegistry::new();
     let counter = Arc::clone(&ran);
-    registry.command::<Cancel, _, _>(move |_, _| {
+    registry.command_handler::<Cancel, _, _>(move |_, _| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -327,7 +327,7 @@ async fn a_message_guard_reads_the_decoded_message() {
     }));
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut r = HandlerRegistry::new();
-        r.command::<Other, _, _>(|_, _| async move { Ok(()) });
+        r.command_handler::<Other, _, _>(|_, _| async move { Ok(()) });
         r.requires::<Other>(Guard::message::<Cancel>(|_, _, _| true));
     }));
     assert!(refused.is_err(), "a message guard of another type");

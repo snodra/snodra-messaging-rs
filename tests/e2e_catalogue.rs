@@ -111,7 +111,7 @@ async fn serve_v1(hub: &HubContainer, service: &str, seen: &Seen) -> SnodraMessa
                 .await
                 .unwrap(),
         )
-        .command::<PlaceOrderV1, _, _>(move |c, ctx| {
+        .command_handler::<PlaceOrderV1, _, _>(move |c, ctx| {
             let seen = Arc::clone(&seen);
             async move {
                 seen.lock().unwrap().push(ctx);
@@ -134,7 +134,7 @@ async fn serve_v2(hub: &HubContainer, service: &str, seen: &Seen) -> SnodraMessa
                 .await
                 .unwrap(),
         )
-        .command::<PlaceOrderV2, _, _>(move |c, ctx| {
+        .command_handler::<PlaceOrderV2, _, _>(move |c, ctx| {
             let seen = Arc::clone(&seen);
             async move {
                 seen.lock().unwrap().push(ctx);
@@ -206,8 +206,8 @@ async fn two_instances_of_one_type_at_1_1_and_2_2_route_exactly_and_catalog_list
     registered(&sender).await;
 
     let r1 = sender
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &PlaceOrderV1 {
                 order_id: "a".into(),
             },
@@ -217,8 +217,8 @@ async fn two_instances_of_one_type_at_1_1_and_2_2_route_exactly_and_catalog_list
         .unwrap();
     assert_eq!(r1.order_id, "v1:a");
     let r2 = sender
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &PlaceOrderV2 {
                 order_id: "b".into(),
                 quantity: 4,
@@ -301,7 +301,7 @@ async fn a_changed_schema_at_the_same_version_is_refused_with_the_hubs_text_and_
                 .await
                 .unwrap(),
         )
-        .command::<PlaceOrderChanged, _, _>(|c, _| async move {
+        .command_handler::<PlaceOrderChanged, _, _>(|c, _| async move {
             Ok(ReceiptV1 {
                 order_id: c.order_id,
             })
@@ -366,7 +366,7 @@ async fn an_event_consumers_contract_is_listed_with_its_version_service_and_sche
                 .await
                 .unwrap(),
         )
-        .event::<Shipped, _, _>(|_, _| async { Ok(()) })
+        .event_handler::<Shipped, _, _>(|_, _| async { Ok(()) })
         .start()
         .await
         .unwrap();
@@ -417,8 +417,8 @@ async fn a_request_for_a_version_nobody_serves_is_no_handler_with_the_hubs_exact
     registered(&sender).await;
 
     let error = sender
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &PlaceOrderV1 {
                 order_id: "lonely".into(),
             },
@@ -442,8 +442,8 @@ async fn a_request_for_a_version_nobody_serves_is_no_handler_with_the_hubs_exact
     );
     // The served version still answers.
     let ok = sender
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &PlaceOrderV2 {
                 order_id: "ok".into(),
                 quantity: 1,
@@ -462,7 +462,7 @@ async fn a_request_for_a_version_nobody_serves_is_no_handler_with_the_hubs_exact
 #[test]
 fn the_contracts_the_hub_judged_are_the_ones_the_library_builds() {
     let mut registry = HandlerRegistry::new();
-    registry.command::<PlaceOrderV2, _, _>(|_, _| async {
+    registry.command_handler::<PlaceOrderV2, _, _>(|_, _| async {
         Ok(ReceiptV2 {
             order_id: String::new(),
             total: 0,

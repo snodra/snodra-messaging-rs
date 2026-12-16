@@ -1,7 +1,7 @@
 //! Subscription queries against in-process fake hubs: the handler side (the
 //! initial result answered like a unary query, the `QueryUpdateEmitter`'s parts and ends, the
 //! hub's `Cancel`, a lost hub stream, the per-instance limit, no permit held) and the sender side
-//! (`Sender::subscribe`: the initial result, the updates of every owner instance, credit refills,
+//! (`QueryBus::subscribe`: the initial result, the updates of every owner instance, credit refills,
 //! the hub's buffer, `max_results`, cancel and drop, errors, retries until the initial part,
 //! shared and exclusive owners, a pool of hubs).
 mod support;
@@ -162,7 +162,7 @@ fn registry(instance: &str, probe: &Arc<Probe>) -> HandlerRegistry {
     let mut r = HandlerRegistry::new();
     let p = Arc::clone(probe);
     let me = instance.to_string();
-    r.subscription_query::<Prices, _, _>(move |q, _| {
+    r.subscription_query_handler::<Prices, _, _>(move |q, _| {
         let probe = Arc::clone(&p);
         let me = me.clone();
         async move {
@@ -180,7 +180,7 @@ fn registry(instance: &str, probe: &Arc<Probe>) -> HandlerRegistry {
             })
         }
     });
-    r.query::<Lookup, _, _>(|_, _| async move { Ok(()) });
+    r.query_handler::<Lookup, _, _>(|_, _| async move { Ok(()) });
     r
 }
 
@@ -393,7 +393,7 @@ async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
 fn subscription_handlers_are_query_types_exclusive_or_shared() {
     let probe = Arc::new(Probe::default());
     let mut r = registry("x", &probe);
-    r.shared_subscription_query::<SharedPrices, _, _>(|q, _| async move {
+    r.shared_subscription_query_handler::<SharedPrices, _, _>(|q, _| async move {
         Ok(Quote {
             symbol: q.symbol,
             price: 1,
@@ -447,7 +447,7 @@ impl Query for PricesOnce {
 fn a_subscription_type_has_one_handler_whatever_its_kind() {
     let probe = Arc::new(Probe::default());
     let mut r = registry("x", &probe);
-    r.query::<PricesOnce, _, _>(|_, _| async move {
+    r.query_handler::<PricesOnce, _, _>(|_, _| async move {
         Err::<Quote, _>(MessagingError::Storage("x".into()))
     });
 }
@@ -456,10 +456,10 @@ fn a_subscription_type_has_one_handler_whatever_its_kind() {
 #[should_panic(expected = "registered both as an exclusive and as a shared query")]
 fn a_subscription_type_cannot_be_exclusive_and_shared() {
     let mut r = HandlerRegistry::new();
-    r.subscription_query::<Prices, _, _>(|_, _| async move {
+    r.subscription_query_handler::<Prices, _, _>(|_, _| async move {
         Err::<Quote, _>(MessagingError::Storage("x".into()))
     });
-    r.shared_subscription_query::<Prices, _, _>(|_, _| async move {
+    r.shared_subscription_query_handler::<Prices, _, _>(|_, _| async move {
         Err::<Quote, _>(MessagingError::Storage("x".into()))
     });
 }
@@ -469,7 +469,7 @@ async fn the_register_announces_the_types() {
     let hub = FakeHub::start().await;
     let probe = Arc::new(Probe::default());
     let mut r = registry("a1", &probe);
-    r.shared_subscription_query::<SharedPrices, _, _>(|q, _| async move {
+    r.shared_subscription_query_handler::<SharedPrices, _, _>(|q, _| async move {
         Ok(Quote {
             symbol: q.symbol,
             price: 1,
@@ -791,7 +791,7 @@ async fn the_initial_request_is_answered_by_the_handler_like_a_unary_query() {
     assert_eq!(e.code, ErrorCode::InvalidRequest as i32);
     assert_eq!(
         e.message,
-        "t.Prices is a subscription query: send it with Sender::subscribe (mode SUBSCRIPTION)"
+        "t.Prices is a subscription query: send it with QueryBus::subscribe (mode SUBSCRIPTION)"
     );
     assert_eq!(probe.initials.load(Ordering::SeqCst), 2);
     a.shutdown().await;
@@ -830,12 +830,12 @@ async fn a_subscription_request_the_type_cannot_serve_is_refused_with_an_end() {
     let hub = FakeHub::start().await;
     let probe = Arc::new(Probe::default());
     let mut r = registry("a1", &probe);
-    r.streaming_query::<Export, _, _, _>(|_, _| async move {
+    r.streaming_query_handler::<Export, _, _, _>(|_, _| async move {
         Ok(tokio_stream::empty::<Result<Tick, MessagingError>>())
     });
-    r.subscription_query::<Admin, _, _>(|_, _| async move { Ok(()) });
+    r.subscription_query_handler::<Admin, _, _>(|_, _| async move { Ok(()) });
     r.requires::<Admin>(Guard::role("admin"));
-    r.command::<Fill, _, _>(|_, _| async move { Ok(()) });
+    r.command_handler::<Fill, _, _>(|_, _| async move { Ok(()) });
     let a = node_with(
         &hub.address(),
         "svc-a",
@@ -926,10 +926,10 @@ async fn a_request_in_a_mode_its_handler_does_not_serve_gets_the_reference_answe
     let hub = FakeHub::start().await;
     let probe = Arc::new(Probe::default());
     let mut r = registry("a1", &probe); // t.Prices (subscription), t.Lookup (unary)
-    r.streaming_query::<Export, _, _, _>(|_, _| async move {
+    r.streaming_query_handler::<Export, _, _, _>(|_, _| async move {
         Ok(tokio_stream::empty::<Result<Tick, MessagingError>>())
     });
-    r.command::<Fill, _, _>(|_, _| async move { Ok(()) });
+    r.command_handler::<Fill, _, _>(|_, _| async move { Ok(()) });
     let a = node_with(
         &hub.address(),
         "svc-a",
@@ -1281,7 +1281,7 @@ async fn a_subscription_handler_decodes_before_its_role_rule() {
     let hub = FakeHub::start().await;
     let probe = Arc::new(Probe::default());
     let mut r = registry("a1", &probe);
-    r.subscription_query::<Admin, _, _>(|_, _| async move { Ok(()) });
+    r.subscription_query_handler::<Admin, _, _>(|_, _| async move { Ok(()) });
     r.requires::<Admin>(Guard::role("admin"));
     let (resolver, _jwks) = support::verifying_resolver().await;
     let a = node_wired(
@@ -1338,7 +1338,7 @@ async fn a_message_guard_reads_the_decoded_subscription_query() {
     let hub = FakeHub::start().await;
     let probe = Arc::new(Probe::default());
     let mut r = registry("a1", &probe);
-    r.subscription_query::<Mine, _, _>(|_, _| async move { Ok(()) });
+    r.subscription_query_handler::<Mine, _, _>(|_, _| async move { Ok(()) });
     r.requires::<Mine>(Guard::message::<Mine>(|id, _, query| {
         id.user_id.as_deref() == Some(query.owner.as_str())
     }));
@@ -1643,7 +1643,7 @@ async fn a_subscription_holds_no_permit_and_grants_none_back() {
     a.shutdown().await;
 }
 
-// Sender side: `Sender::subscribe` against owners served by the dispatcher.
+// Sender side: `QueryBus::subscribe` against owners served by the dispatcher.
 
 /// Subscription requests the hub received from senders.
 async fn subscriptions(hub: &FakeHub) -> Vec<proto::Request> {
@@ -1701,6 +1701,7 @@ async fn a_subscription_yields_the_initial_then_the_updates_of_every_owner_insta
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -1772,6 +1773,7 @@ async fn options_become_the_request_fields() {
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(
             &prices("acme"),
             SubscriptionOptions {
@@ -1804,6 +1806,7 @@ async fn options_become_the_request_fields() {
     sub.cancel();
     let sub = c
         .sender
+        .queries()
         .subscribe(
             &prices("acme"),
             SubscriptionOptions {
@@ -1827,11 +1830,13 @@ async fn the_emitter_filter_selects_the_subscriptions_by_their_query() {
     let c = caller(&hub.address()).await;
     let acme = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
     let other = c
         .sender
+        .queries()
         .subscribe(&prices("other"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -1863,6 +1868,7 @@ async fn complete_exceptionally_fails_the_subscription_and_cancels_the_other_tar
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -1901,6 +1907,7 @@ async fn updates_beyond_the_credit_wait_at_the_hub_until_the_consumer_pulls_half
     // Window 4: the initial part takes one credit, three updates may follow at once.
     let sub = c
         .sender
+        .queries()
         .subscribe(
             &prices("acme"),
             SubscriptionOptions {
@@ -1961,6 +1968,7 @@ async fn a_consumer_further_behind_than_the_hubs_buffer_loses_the_subscription_a
     // one), so at most one update is relayed and the next ones wait at the hub, up to 4.
     let sub = c
         .sender
+        .queries()
         .subscribe(
             &prices("acme"),
             SubscriptionOptions {
@@ -2014,6 +2022,7 @@ async fn max_results_counts_updates_and_ends_the_subscription_from_the_hub() {
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(
             &prices("acme"),
             SubscriptionOptions {
@@ -2049,6 +2058,7 @@ async fn cancelling_or_dropping_the_subscription_cancels_it_at_the_hub_and_at_ev
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2077,6 +2087,7 @@ async fn cancelling_or_dropping_the_subscription_cancels_it_at_the_hub_and_at_ev
     // Dropping the subscription (its updates) does the same.
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2095,6 +2106,7 @@ async fn cancelling_or_dropping_the_subscription_cancels_it_at_the_hub_and_at_ev
     // Not after a clean end: nothing to cancel.
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2121,6 +2133,7 @@ async fn a_target_leaving_is_silent_unless_it_was_the_last_one() {
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2154,6 +2167,7 @@ async fn failures_of_the_initial_result_are_the_calls_error_and_cancel_the_targe
     let (a1, a2, c) = two_owners_and_a_caller(&hub, &probe).await;
     let e = c
         .sender
+        .queries()
         .subscribe(&prices("fail"), SubscriptionOptions::default())
         .await
         .err()
@@ -2170,6 +2184,7 @@ async fn failures_of_the_initial_result_are_the_calls_error_and_cancel_the_targe
     // No initial result within the timeout: the hub's TIMEOUT.
     let e = c
         .sender
+        .queries()
         .subscribe(
             &prices("hang"),
             SubscriptionOptions {
@@ -2203,6 +2218,7 @@ async fn the_max_subscription_duration_ends_it_with_cancelled() {
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2224,7 +2240,7 @@ async fn the_max_subscription_duration_ends_it_with_cancelled() {
 async fn a_subscription_to_a_type_whose_handler_answers_another_mode_is_invalid_request() {
     let hub = FakeHub::start().await;
     let mut r = HandlerRegistry::new();
-    r.query::<PricesOnce, _, _>(|_, _| async move {
+    r.query_handler::<PricesOnce, _, _>(|_, _| async move {
         Ok(Quote {
             symbol: "acme".into(),
             price: 1,
@@ -2246,6 +2262,7 @@ async fn a_subscription_to_a_type_whose_handler_answers_another_mode_is_invalid_
     // `<id>#0` request) race: the error is the call's, or the first item of the updates.
     let error = match c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
     {
@@ -2274,6 +2291,7 @@ async fn errors_before_the_initial_part_map_to_the_unary_errors() {
     // No owner.
     let e = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .err()
@@ -2289,7 +2307,7 @@ async fn errors_before_the_initial_part_map_to_the_unary_errors() {
         "x1",
         {
             let mut r = HandlerRegistry::new();
-            r.command::<Fill, _, _>(|_, _| async move { Ok(()) });
+            r.command_handler::<Fill, _, _>(|_, _| async move { Ok(()) });
             r
         },
         2,
@@ -2306,6 +2324,7 @@ async fn errors_before_the_initial_part_map_to_the_unary_errors() {
     }
     let e = c
         .sender
+        .queries()
         .subscribe(&AsSubscription {}, SubscriptionOptions::default())
         .await
         .err()
@@ -2337,6 +2356,7 @@ async fn the_retry_policy_applies_until_the_initial_part_only() {
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
+            .queries()
             .subscribe(&prices("acme"), SubscriptionOptions::default())
             .await
     });
@@ -2387,6 +2407,7 @@ async fn a_gap_in_seq_fails_the_subscription_as_lost_parts_and_cancels_it() {
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2428,7 +2449,7 @@ async fn a_shared_subscription_type_subscribes_every_capable_instance_of_every_o
     let hub = FakeHub::start().await;
     let shared = |instance: &'static str| {
         let mut r = HandlerRegistry::new();
-        r.shared_subscription_query::<SharedPrices, _, _>(move |q, _| async move {
+        r.shared_subscription_query_handler::<SharedPrices, _, _>(move |q, _| async move {
             Ok(Quote {
                 symbol: q.symbol,
                 price: 1,
@@ -2466,6 +2487,7 @@ async fn a_shared_subscription_type_subscribes_every_capable_instance_of_every_o
     for _ in 0..2 {
         let sub = c
             .sender
+            .queries()
             .subscribe(
                 &SharedPrices {
                     symbol: "acme".into(),
@@ -2516,6 +2538,7 @@ async fn a_pool_sends_each_subscription_to_one_hub() {
     for _ in 0..4 {
         let sub = c
             .sender
+            .queries()
             .subscribe(&prices("acme"), SubscriptionOptions::default())
             .await
             .unwrap();
@@ -2547,6 +2570,7 @@ async fn an_end_counting_more_parts_than_arrived_fails_the_subscription_as_lost_
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2581,6 +2605,7 @@ async fn an_undecodable_update_fails_the_subscription_and_cancels_it() {
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2626,6 +2651,7 @@ async fn ending_the_subscriptions_at_shutdown_completes_them_cleanly() {
     let c = caller(&hub.address()).await;
     let sub = c
         .sender
+        .queries()
         .subscribe(&prices("acme"), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -2659,6 +2685,7 @@ async fn the_local_guard_bounds_the_initial_result_only() {
     let started = Instant::now();
     let e = c
         .sender
+        .queries()
         .subscribe(&prices("hang"), options.clone())
         .await
         .err()
@@ -2681,7 +2708,12 @@ async fn the_local_guard_bounds_the_initial_result_only() {
     assert_eq!(c.sender.in_flight(), 0);
     // An initial result at once, then silence for longer than the guard: no idle timeout, no
     // guard on the updates.
-    let sub = c.sender.subscribe(&prices("acme"), options).await.unwrap();
+    let sub = c
+        .sender
+        .queries()
+        .subscribe(&prices("acme"), options)
+        .await
+        .unwrap();
     let mut updates = sub.updates;
     let quiet = tokio::time::timeout(Duration::from_millis(2_500), updates.next()).await;
     assert!(quiet.is_err(), "a quiet subscription stays open: {quiet:?}");

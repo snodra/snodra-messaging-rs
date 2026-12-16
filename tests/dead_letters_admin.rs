@@ -94,7 +94,7 @@ impl Fixture {
             Arc::clone(&self.rewrite),
             self.db.clone(),
         );
-        registry.event::<Placed, _, _>(move |e, ctx| {
+        registry.event_handler::<Placed, _, _>(move |e, ctx| {
             let (failing, seen, vanish, rewrite, db) = (
                 Arc::clone(&failing),
                 Arc::clone(&seen),

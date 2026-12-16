@@ -4,9 +4,9 @@
 //! - Every processor's subscription is `<service>.<name>` (on Kafka its consumer group, the name
 //!   it always had) and its markers `processor:<name>:<eventId>`, `default` included.
 //! - The unnamed processor `default` holds the handlers registered with
-//!   [`event`](crate::SnodraMessagingBuilder::event) and the sagas.
+//!   [`event_handler`](crate::SnodraMessagingBuilder::event_handler) and the sagas.
 //! - A named processor holds the handlers registered with
-//!   [`event_in`](crate::SnodraMessagingBuilder::event_in). It runs stage 1 only (no sagas).
+//!   [`event_handler_with`](crate::SnodraMessagingBuilder::event_handler_with) and a processing group. It runs stage 1 only (no sagas).
 //!
 //! Processor control: a processor is paused and resumed on every instance, and
 //! reset to a position as a leased operation (its range replayed), through its state in the
@@ -29,13 +29,13 @@ pub use reset::ResetContext;
 pub use runner::ProcessorRunner;
 
 /// How an event handler is registered
-/// ([`event_with`](crate::SnodraMessagingBuilder::event_with)): the processor it belongs to
+/// ([`event_handler_with`](crate::SnodraMessagingBuilder::event_handler_with)): the processor it belongs to
 /// (`default` unless named) and whether it runs again when that processor replays a
 /// range after a reset.
 ///
 /// ```ignore
-/// builder.event_with::<OrderPlaced, _, _>(
-///     EventOptions::new().processor("mail").disallow_replay(),
+/// builder.event_handler_with::<OrderPlaced, _, _>(
+///     EventOptions::new().processing_group("mail").disallow_replay(),
 ///     |e, ctx| async move { send_confirmation(&e).await },
 /// )
 /// ```
@@ -51,8 +51,9 @@ impl EventOptions {
         EventOptions::default()
     }
 
-    /// The named processor the handler belongs to (as [`event_in`](crate::SnodraMessagingBuilder::event_in)).
-    pub fn processor(mut self, name: &str) -> EventOptions {
+    /// The processing group (a named event processor) the handler belongs to; without one it
+    /// runs in `default` ([`event_handler_with`](crate::SnodraMessagingBuilder::event_handler_with)).
+    pub fn processing_group(mut self, name: &str) -> EventOptions {
         self.processor = Some(name.to_string());
         self
     }
@@ -64,7 +65,7 @@ impl EventOptions {
         self
     }
 
-    pub fn processor_name(&self) -> Option<&str> {
+    pub fn processing_group_name(&self) -> Option<&str> {
         self.processor.as_deref()
     }
 
@@ -78,12 +79,12 @@ pub const DEFAULT_PROCESSOR: &str = "default";
 /// The prefix of every processor's markers in `processed_events`.
 pub const PROCESSOR_MARKER_PREFIX: &str = "processor:";
 
-/// Checks a processor name given to `event_in`: `^[a-z0-9][a-z0-9-]{0,47}$`, and not `default`.
+/// Checks a processor processing group: `^[a-z0-9][a-z0-9-]{0,47}$`, and not `default`.
 /// The error names the handler (`what`, e.g. "event handler for orders.OrderPlaced").
 pub fn validate_processor_name(name: &str, what: &str) -> Result<(), MessagingError> {
     if name == DEFAULT_PROCESSOR {
         return Err(MessagingError::InvalidMessage(format!(
-            "{what}: processor name 'default' is the unnamed processor; register the handler with event() instead of event_in()"
+            "{what}: processor name 'default' is the unnamed processor; register the handler without a processing group instead"
         )));
     }
     let bytes = name.as_bytes();

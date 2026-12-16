@@ -20,7 +20,7 @@
 //! let app = stores
 //!     .install(SnodraMessaging::builder(stores.config("orders")).await?)
 //!     // the service's own registrations
-//!     .event::<OrderPlaced, _, _>(|_placed, _ctx| async { Ok(()) })
+//!     .event_handler::<OrderPlaced, _, _>(|_placed, _ctx| async { Ok(()) })
 //!     .start()
 //!     .await?;
 //! let order = OrderPlaced { order: "o-1".into() };

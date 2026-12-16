@@ -218,7 +218,8 @@ async fn services_with_certificates_register_and_one_serves_a_query_from_the_oth
     assert!(orders.conn.await_registered(Duration::from_secs(15)).await);
     let invoice = orders
         .sender
-        .send_query(&GetInvoice { id: 7 }, SendOptions::default())
+        .queries()
+        .send(&GetInvoice { id: 7 }, SendOptions::default())
         .await
         .expect(
             "orders may send billing.* to the billing service, authenticated by its certificate",
@@ -250,7 +251,8 @@ async fn a_send_outside_the_certificates_service_entry_is_access_denied() {
     assert!(orders.conn.await_registered(Duration::from_secs(15)).await);
     let denied = orders
         .sender
-        .send_query(&ListItems {}, SendOptions::default())
+        .queries()
+        .send(&ListItems {}, SendOptions::default())
         .await
         .expect_err("inventory.* is outside orders' send list");
     assert!(
@@ -527,7 +529,8 @@ async fn rotation(rotated: Rotated) {
             while running.load(Ordering::SeqCst) {
                 id += 1;
                 match sender
-                    .send_query(&GetInvoice { id }, SendOptions::default())
+                    .queries()
+                    .send(&GetInvoice { id }, SendOptions::default())
                     .await
                 {
                     Ok(invoice) if invoice.id == id => {}

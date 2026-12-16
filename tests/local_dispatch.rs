@@ -136,7 +136,7 @@ async fn app(config: Config, ran: &Arc<Ran>, meter: Option<&TestMeter>) -> Snodr
     .unwrap();
     let (p, l, f) = (Arc::clone(ran), Arc::clone(ran), Arc::clone(ran));
     builder
-        .command::<Ping, _, _>(move |ping, ctx| {
+        .command_handler::<Ping, _, _>(move |ping, ctx| {
             p.ping.fetch_add(1, Ordering::SeqCst);
             async move {
                 Ok(Pong {
@@ -147,12 +147,12 @@ async fn app(config: Config, ran: &Arc<Ran>, meter: Option<&TestMeter>) -> Snodr
                 })
             }
         })
-        .query::<Lookup, _, _>(move |_, _| {
+        .query_handler::<Lookup, _, _>(move |_, _| {
             l.lookup.fetch_add(1, Ordering::SeqCst);
             async move { Ok(1) }
         })
-        .shared_query::<Shared, _, _>(|_, _| async move { Ok(1) })
-        .command::<Fail, _, _>(move |fail, _| {
+        .shared_query_handler::<Shared, _, _>(|_, _| async move { Ok(1) })
+        .command_handler::<Fail, _, _>(move |fail, _| {
             f.fail.fetch_add(1, Ordering::SeqCst);
             async move {
                 match fail.how.as_str() {
@@ -165,11 +165,11 @@ async fn app(config: Config, ran: &Arc<Ran>, meter: Option<&TestMeter>) -> Snodr
                 }
             }
         })
-        .command::<Admin, _, _>(|_, ctx| async move {
+        .command_handler::<Admin, _, _>(|_, ctx| async move {
             Ok(ctx.identity.and_then(|i| i.user_id).unwrap_or_default())
         })
         .requires::<Admin>(Guard::role("admin"))
-        .command::<Slow, _, _>(|_, _| async move {
+        .command_handler::<Slow, _, _>(|_, _| async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
             Ok(())
         })
@@ -192,7 +192,7 @@ async fn own_commands_and_queries_are_answered_in_process_without_the_hub() {
     assert!(app.await_hub(Duration::from_secs(5)).await);
     let pong = app
         .commands()
-        .send_command(
+        .send(
             &ping("hi"),
             SendOptions {
                 routing_key: Some("order-1".into()),
@@ -213,7 +213,7 @@ async fn own_commands_and_queries_are_answered_in_process_without_the_hub() {
     assert_eq!(pong.user, None, "no caller: anonymous");
     let n: u32 = app
         .queries()
-        .send_query(&Lookup {}, SendOptions::default())
+        .send(&Lookup {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(n, 1, "this instance's handler, not the hub's 7");
@@ -233,7 +233,7 @@ async fn a_shared_query_and_another_services_types_go_through_the_hub() {
     assert!(app.await_hub(Duration::from_secs(5)).await);
     let n: u32 = app
         .queries()
-        .send_query(&Shared {}, SendOptions::default())
+        .send(&Shared {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(n, 7, "the hub's answer");
@@ -254,7 +254,7 @@ async fn always_route_through_hub_sends_own_types_to_the_hub() {
     assert!(app.await_hub(Duration::from_secs(5)).await);
     let n: u32 = app
         .queries()
-        .send_query(&Lookup {}, SendOptions::default())
+        .send(&Lookup {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(n, 7, "the hub's answer");
@@ -273,14 +273,14 @@ async fn the_builder_can_route_everything_through_the_hub() {
         .await
         .unwrap()
         .always_route_through_hub(true)
-        .query::<Lookup, _, _>(|_, _| async move { Ok(1) })
+        .query_handler::<Lookup, _, _>(|_, _| async move { Ok(1) })
         .start()
         .await
         .unwrap();
     assert!(app.await_hub(Duration::from_secs(5)).await);
     let n: u32 = app
         .queries()
-        .send_query(&Lookup {}, SendOptions::default())
+        .send(&Lookup {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(n, 7);
@@ -323,7 +323,7 @@ async fn a_local_failure_is_mapped_as_through_the_hub_and_never_retried() {
     };
     let e = app
         .commands()
-        .send_command(&Fail { how: "io".into() }, retry.clone())
+        .send(&Fail { how: "io".into() }, retry.clone())
         .await
         .unwrap_err();
     assert!(
@@ -332,7 +332,7 @@ async fn a_local_failure_is_mapped_as_through_the_hub_and_never_retried() {
     );
     let e = app
         .commands()
-        .send_command(&Fail { how: "busy".into() }, retry.clone())
+        .send(&Fail { how: "busy".into() }, retry.clone())
         .await
         .unwrap_err();
     assert!(
@@ -341,7 +341,7 @@ async fn a_local_failure_is_mapped_as_through_the_hub_and_never_retried() {
     );
     let e = app
         .commands()
-        .send_command(
+        .send(
             &Fail {
                 how: "panic".into(),
             },
@@ -367,7 +367,7 @@ async fn the_identity_and_the_guard_apply_as_through_the_hub() {
     let app = app(config(&hub, &jwks), &ran, None).await;
     let anonymous = app
         .commands()
-        .send_command(&Admin {}, SendOptions::default())
+        .send(&Admin {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -386,7 +386,7 @@ async fn the_identity_and_the_guard_apply_as_through_the_hub() {
     };
     let denied = app
         .commands()
-        .send_command(&Admin {}, with(bearer(&["user"])))
+        .send(&Admin {}, with(bearer(&["user"])))
         .await
         .unwrap_err();
     assert!(
@@ -395,13 +395,13 @@ async fn the_identity_and_the_guard_apply_as_through_the_hub() {
     );
     let user = app
         .commands()
-        .send_command(&Admin {}, with(bearer(&["admin"])))
+        .send(&Admin {}, with(bearer(&["admin"])))
         .await
         .unwrap();
     assert_eq!(user, "alice");
     let bad = app
         .commands()
-        .send_command(
+        .send(
             &ping("x"),
             with(format!("Bearer {}", support::unsigned_token("mallory"))),
         )
@@ -413,7 +413,7 @@ async fn the_identity_and_the_guard_apply_as_through_the_hub() {
     );
     let pong = app
         .commands()
-        .send_command(&ping("x"), with(bearer(&[])))
+        .send(&ping("x"), with(bearer(&[])))
         .await
         .unwrap();
     assert_eq!(pong.user.as_deref(), Some("alice"));
@@ -429,7 +429,7 @@ async fn a_local_call_has_no_timeout_and_no_request_metrics() {
     let meter = TestMeter::new();
     let app = app(config(&hub, &jwks), &ran, Some(&meter)).await;
     app.commands()
-        .send_command(
+        .send(
             &Slow {},
             SendOptions {
                 timeout: Some(Duration::from_millis(50)),
@@ -459,7 +459,7 @@ async fn local_calls_are_not_bounded_by_the_handler_permits() {
     let app = SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .command::<Slow, _, _>(move |_, _| {
+        .command_handler::<Slow, _, _>(move |_, _| {
             let barrier = Arc::clone(&barrier);
             async move {
                 barrier.wait().await;
@@ -471,10 +471,8 @@ async fn local_calls_are_not_bounded_by_the_handler_permits() {
         .unwrap();
     let both = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(
-            app.commands()
-                .send_command(&Slow {}, SendOptions::default()),
-            app.commands()
-                .send_command(&Slow {}, SendOptions::default()),
+            app.commands().send(&Slow {}, SendOptions::default()),
+            app.commands().send(&Slow {}, SendOptions::default()),
         )
     })
     .await
@@ -495,13 +493,13 @@ async fn with_the_hub_turned_off_own_handlers_still_answer() {
     let app = app(config, &ran, None).await;
     let pong = app
         .commands()
-        .send_command(&ping("off"), SendOptions::default())
+        .send(&ping("off"), SendOptions::default())
         .await
         .unwrap();
     assert_eq!(pong.text, "off");
     let e = app
         .commands()
-        .send_command(&Elsewhere {}, SendOptions::default())
+        .send(&Elsewhere {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -521,18 +519,20 @@ async fn before_start_the_sender_answers_its_own_types_in_process() {
     let builder = SnodraMessaging::builder(config(&hub, &jwks))
         .await
         .unwrap()
-        .query::<Lookup, _, _>(|_, _| async move { Ok(1) });
+        .query_handler::<Lookup, _, _>(|_, _| async move { Ok(1) });
     let sender = builder.sender();
     let n: u32 = sender
-        .send_query(&Lookup {}, SendOptions::default())
+        .queries()
+        .send(&Lookup {}, SendOptions::default())
         .await
         .expect("answered in-process before start");
     assert_eq!(n, 1);
     let builder = builder
-        .command::<Admin, _, _>(|_, _| async move { Ok(String::new()) })
+        .command_handler::<Admin, _, _>(|_, _| async move { Ok(String::new()) })
         .requires::<Admin>(Guard::role("admin"));
     let e = sender
-        .send_command(&Admin {}, SendOptions::default())
+        .commands()
+        .send(&Admin {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(matches!(e, MessagingError::Unauthenticated(_)), "{e:?}");
@@ -542,14 +542,16 @@ async fn before_start_the_sender_answers_its_own_types_in_process() {
     };
     let started = std::time::Instant::now();
     let e = sender
-        .send_command(&Elsewhere {}, short.clone())
+        .commands()
+        .send(&Elsewhere {}, short.clone())
         .await
         .unwrap_err();
     assert!(matches!(e, MessagingError::HubUnavailable(_)), "{e:?}");
     assert!(started.elapsed() >= Duration::from_millis(250));
     let app = builder.start().await.unwrap();
     let n: u32 = sender
-        .send_query(&Lookup {}, SendOptions::default())
+        .queries()
+        .send(&Lookup {}, SendOptions::default())
         .await
         .unwrap();
     assert_eq!(n, 1, "the same sender answers locally once started");
@@ -568,14 +570,14 @@ async fn before_start_an_idempotent_command_goes_through_the_hub() {
     let builder = SnodraMessaging::builder(config(&hub, &jwks))
         .await
         .unwrap()
-        .idempotent_command::<Slow, _, _>(IdempotencyKey::default(), false, move |_, _| {
+        .idempotent_command_handler::<Slow, _, _>(IdempotencyKey::default(), false, move |_, _| {
             counted.fetch_add(1, Ordering::SeqCst);
             async move { Ok(()) }
         });
     let started = std::time::Instant::now();
     let e = builder
-        .sender()
-        .send_command(
+        .commands()
+        .send(
             &Slow {},
             SendOptions {
                 timeout: Some(Duration::from_millis(300)),
@@ -599,12 +601,15 @@ async fn before_start_without_a_hub_an_idempotent_command_is_never_sent_not_no_h
     let builder = SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .idempotent_command::<Slow, _, _>(IdempotencyKey::default(), false, |_, _| async move {
-            Ok(())
-        });
+        .idempotent_command_handler::<Slow, _, _>(
+            IdempotencyKey::default(),
+            false,
+            |_, _| async move { Ok(()) },
+        );
     let sender = builder.sender();
     let e = sender
-        .send_command(&Slow {}, SendOptions::default())
+        .commands()
+        .send(&Slow {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(
@@ -612,7 +617,8 @@ async fn before_start_without_a_hub_an_idempotent_command_is_never_sent_not_no_h
         "{e:?}"
     );
     let e = sender
-        .send_command(&Elsewhere {}, SendOptions::default())
+        .commands()
+        .send(&Elsewhere {}, SendOptions::default())
         .await
         .unwrap_err();
     assert!(matches!(e, MessagingError::NoHandler { .. }), "{e:?}");
@@ -625,11 +631,11 @@ async fn before_start_always_through_the_hub_answers_nothing_in_process() {
     let builder = SnodraMessaging::builder(config(&hub, &jwks))
         .await
         .unwrap()
-        .query::<Lookup, _, _>(|_, _| async move { Ok(1) })
+        .query_handler::<Lookup, _, _>(|_, _| async move { Ok(1) })
         .always_route_through_hub(true);
     let e = builder
-        .sender()
-        .send_query(
+        .queries()
+        .send(
             &Lookup {},
             SendOptions {
                 timeout: Some(Duration::from_millis(300)),
@@ -675,11 +681,16 @@ async fn a_nested_call_from_a_handler_keeps_the_caller_the_correlation_and_the_t
     let sender = builder.sender();
     let record = Arc::clone(&seen);
     let app = builder
-        .command::<Outer, _, _>(move |_, _| {
+        .command_handler::<Outer, _, _>(move |_, _| {
             let sender = Arc::clone(&sender);
-            async move { sender.send_command(&Inner {}, SendOptions::default()).await }
+            async move {
+                sender
+                    .commands()
+                    .send(&Inner {}, SendOptions::default())
+                    .await
+            }
         })
-        .command::<Inner, _, _>(move |_, ctx| {
+        .command_handler::<Inner, _, _>(move |_, ctx| {
             let record = Arc::clone(&record);
             async move {
                 *record.lock().unwrap() = Some(Nested {

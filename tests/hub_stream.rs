@@ -1,6 +1,6 @@
 //! Streaming queries against in-process fake hubs: the handler side (parts under
 //! credit, the end, error items, the hub's `Cancel` for streams and for unary handlers, the
-//! permit held for the whole stream) and the sender side (`Sender::stream`: items in order,
+//! permit held for the whole stream) and the sender side (`QueryBus::stream`: items in order,
 //! credit refills, `max_results`, the idle timeout, errors, the drop guard's `Cancel`, retries
 //! until the first part, errors before the first part, shared streaming types, the multi-hub
 //! pool).
@@ -169,7 +169,7 @@ impl Drop for AbortGuard {
 fn registry(probe: &Arc<Probe>) -> HandlerRegistry {
     let mut r = HandlerRegistry::new();
     let p = Arc::clone(probe);
-    r.streaming_query::<Export, _, _, _>(move |q, _| {
+    r.streaming_query_handler::<Export, _, _, _>(move |q, _| {
         let probe = Arc::clone(&p);
         async move {
             probe.started.fetch_add(1, Ordering::SeqCst);
@@ -179,9 +179,9 @@ fn registry(probe: &Arc<Probe>) -> HandlerRegistry {
             })
         }
     });
-    r.query::<Lookup, _, _>(|_, _| async move { Ok(()) });
+    r.query_handler::<Lookup, _, _>(|_, _| async move { Ok(()) });
     let p = Arc::clone(probe);
-    r.query::<Hang, _, _>(move |_, _| {
+    r.query_handler::<Hang, _, _>(move |_, _| {
         let probe = Arc::clone(&p);
         async move {
             probe.hanging.store(true, Ordering::SeqCst);
@@ -190,13 +190,13 @@ fn registry(probe: &Arc<Probe>) -> HandlerRegistry {
             Ok(())
         }
     });
-    r.streaming_query::<Kaboom, _, _, _>(|_, _| async move {
+    r.streaming_query_handler::<Kaboom, _, _, _>(|_, _| async move {
         if true {
             panic!("kaboom");
         }
         Ok(tokio_stream::empty::<Result<Row, MessagingError>>())
     });
-    r.streaming_query::<Admin, _, _, _>(|_, _| async move {
+    r.streaming_query_handler::<Admin, _, _, _>(|_, _| async move {
         Ok(tokio_stream::empty::<Result<Row, MessagingError>>())
     });
     r.requires::<Admin>(Guard::role("admin"));
@@ -330,7 +330,7 @@ async fn handler(
 /// An owner of the shared streaming query `t.SharedExport`, answering one row `Row { i: mark }`.
 async fn shared_owner(address: &str, service: &str, instance: &str, mark: u32) -> Node {
     let mut r = HandlerRegistry::new();
-    r.shared_streaming_query::<SharedExport, _, _, _>(move |_, _| async move {
+    r.shared_streaming_query_handler::<SharedExport, _, _, _>(move |_, _| async move {
         Ok(tokio_stream::once(Ok(Row { i: mark })))
     });
     node_with(
@@ -672,7 +672,7 @@ async fn a_cancelled_requests_permit_goes_back_once_its_handler_ended() {
     let started = Arc::new(AtomicBool::new(false));
     let mut r = HandlerRegistry::new();
     let flag = Arc::clone(&started);
-    r.query::<Busy, _, _>(move |_, _| {
+    r.query_handler::<Busy, _, _>(move |_, _| {
         let flag = Arc::clone(&flag);
         async move {
             flag.store(true, Ordering::SeqCst);
@@ -730,7 +730,7 @@ async fn a_waiting_request_starts_only_once_the_cancelled_handler_ended() {
     let quick_at: Arc<std::sync::Mutex<Option<Instant>>> = Arc::default();
     let mut r = HandlerRegistry::new();
     let (flag, done) = (Arc::clone(&started), Arc::clone(&finished));
-    r.query::<Busy, _, _>(move |_, _| {
+    r.query_handler::<Busy, _, _>(move |_, _| {
         let (flag, done) = (Arc::clone(&flag), Arc::clone(&done));
         async move {
             flag.store(true, Ordering::SeqCst);
@@ -740,7 +740,7 @@ async fn a_waiting_request_starts_only_once_the_cancelled_handler_ended() {
         }
     });
     let at = Arc::clone(&quick_at);
-    r.query::<Quick, _, _>(move |_, _| {
+    r.query_handler::<Quick, _, _>(move |_, _| {
         let at = Arc::clone(&at);
         async move {
             *at.lock().unwrap() = Some(Instant::now());
@@ -917,7 +917,7 @@ async fn a_request_whose_mode_does_not_match_the_handler_is_invalid_request() {
         reply_of("u"),
         (
             ErrorCode::InvalidRequest,
-            "t.Export is a streaming query: send it with Sender::stream (mode STREAMING)".into()
+            "t.Export is a streaming query: send it with QueryBus::stream (mode STREAMING)".into()
         )
     );
     assert_eq!(reply_of("n").0, ErrorCode::NoHandler);
@@ -1005,10 +1005,10 @@ async fn a_streaming_handler_decodes_before_its_role_rule() {
 #[test]
 fn streaming_handlers_are_query_types_exclusive_or_shared() {
     let mut r = HandlerRegistry::new();
-    r.query::<Lookup, _, _>(|_, _| async move { Ok(()) });
-    r.shared_query::<SharedLookup, _, _>(|_, _| async move { Ok(()) });
-    r.streaming_query::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
-    r.shared_streaming_query::<SharedExport, _, _, _>(|_, _| async move {
+    r.query_handler::<Lookup, _, _>(|_, _| async move { Ok(()) });
+    r.shared_query_handler::<SharedLookup, _, _>(|_, _| async move { Ok(()) });
+    r.streaming_query_handler::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
+    r.shared_streaming_query_handler::<SharedExport, _, _, _>(|_, _| async move {
         Ok(tokio_stream::empty::<Result<Row, MessagingError>>())
     });
     let types = r.registered_types();
@@ -1052,19 +1052,19 @@ fn streaming_handlers_are_query_types_exclusive_or_shared() {
 #[should_panic(expected = "duplicate handler for t.Export")]
 fn a_type_has_one_handler_whatever_its_kind() {
     let mut r = HandlerRegistry::new();
-    r.streaming_query::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
-    r.streaming_query::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
+    r.streaming_query_handler::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
+    r.streaming_query_handler::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
 }
 
 #[test]
 #[should_panic(expected = "registered both as an exclusive and as a shared query")]
 fn a_streaming_type_cannot_be_exclusive_and_shared() {
     let mut r = HandlerRegistry::new();
-    r.streaming_query::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
-    r.shared_streaming_query::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
+    r.streaming_query_handler::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
+    r.shared_streaming_query_handler::<Export, _, _, _>(|q, _| async move { Ok(rows(q)) });
 }
 
-// Sender side: `Sender::stream` against handlers served by the dispatcher.
+// Sender side: `QueryBus::stream` against handlers served by the dispatcher.
 
 #[tokio::test]
 async fn a_stream_yields_the_handlers_items_in_order_then_ends() {
@@ -1078,6 +1078,7 @@ async fn a_stream_yields_the_handlers_items_in_order_then_ends() {
     };
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(200, 0, None), options)
         .await
         .unwrap();
@@ -1101,7 +1102,7 @@ async fn a_stream_yields_the_handlers_items_in_order_then_ends() {
     c.shutdown().await;
 }
 
-/// `Sender::stream` borrows the sender, so its stream cannot leave the scope that holds the
+/// `QueryBus::stream` borrows the sender, so its stream cannot leave the scope that holds the
 /// `&Sender` (an HTTP streaming body, a spawned task). `stream_owned` shares the `Arc<Sender>`
 /// instead: a `'static` stream with the same behaviour.
 #[tokio::test]
@@ -1116,7 +1117,8 @@ async fn an_owned_stream_moves_into_a_spawned_task_and_yields_every_item() {
     };
     let stream: BoxStream<'static, Result<Row, MessagingError>> = c
         .sender
-        .stream_owned(&export(100, 0, None), options.clone())
+        .queries()
+        .stream(&export(100, 0, None), options.clone())
         .await
         .unwrap();
     let (rows, error) = tokio::spawn(async move {
@@ -1133,7 +1135,8 @@ async fn an_owned_stream_moves_into_a_spawned_task_and_yields_every_item() {
     // Dropped in the task before its end: cancelled at the hub, like a borrowed stream.
     let stream = c
         .sender
-        .stream_owned(&export(100, 5_000, None), options)
+        .queries()
+        .stream(&export(100, 5_000, None), options)
         .await
         .unwrap();
     let first = tokio::spawn(async move {
@@ -1174,7 +1177,12 @@ async fn options_become_the_request_fields() {
             ..StreamOptions::default()
         },
     ] {
-        let mut stream = c.sender.stream(&export(1, 0, None), options).await.unwrap();
+        let mut stream = c
+            .sender
+            .queries()
+            .stream(&export(1, 0, None), options)
+            .await
+            .unwrap();
         assert_eq!(collect(&mut stream).await.0, [0]);
     }
     let sent = streams(&hub).await;
@@ -1227,6 +1235,7 @@ async fn the_handler_stalls_at_zero_credit_until_the_consumer_pulls_half_the_win
     };
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(100, 0, None), options)
         .await
         .unwrap();
@@ -1271,6 +1280,7 @@ async fn max_results_ends_the_stream_and_cancels_the_handler() {
     };
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(100, 0, None), options)
         .await
         .unwrap();
@@ -1305,6 +1315,7 @@ async fn the_idle_timeout_ends_the_stream_with_timeout() {
     // The first row comes at once, the second never in time: the error is the last item.
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(3, 5_000, None), options.clone())
         .await
         .unwrap();
@@ -1328,7 +1339,7 @@ async fn the_idle_timeout_ends_the_stream_with_timeout() {
         {
             let mut r = HandlerRegistry::new();
             let probe = Arc::clone(&hang);
-            r.shared_streaming_query::<SharedExport, _, _, _>(move |_, _| {
+            r.shared_streaming_query_handler::<SharedExport, _, _, _>(move |_, _| {
                 let probe = Arc::clone(&probe);
                 async move {
                     Ok(Watched {
@@ -1346,6 +1357,7 @@ async fn the_idle_timeout_ends_the_stream_with_timeout() {
     .await;
     let e = c
         .sender
+        .queries()
         .stream(&SharedExport {}, options)
         .await
         .err()
@@ -1377,7 +1389,12 @@ async fn a_consumer_slower_than_the_idle_timeout_is_not_timed_out_while_it_owes_
         ..StreamOptions::default()
     };
     // The window (4 parts) is sent at once; the handler then holds item 4 at zero credit.
-    let mut stream = c.sender.stream(&export(6, 0, None), options).await.unwrap();
+    let mut stream = c
+        .sender
+        .queries()
+        .stream(&export(6, 0, None), options)
+        .await
+        .unwrap();
     assert_eq!(stream.next().await.unwrap().unwrap().i, 0);
     eventually("the window sent", async || hub.parts().len() == 4).await;
     // Longer than the idle timeout before the pull that refills (half the window: 2 credits).
@@ -1427,7 +1444,7 @@ async fn the_local_guard_allows_twice_the_hub_bound_for_the_first_part_then_the_
         {
             let mut r = HandlerRegistry::new();
             let probe = Arc::clone(&hang);
-            r.shared_streaming_query::<SharedExport, _, _, _>(move |_, _| {
+            r.shared_streaming_query_handler::<SharedExport, _, _, _>(move |_, _| {
                 let probe = Arc::clone(&probe);
                 async move {
                     Ok(Watched {
@@ -1448,6 +1465,7 @@ async fn the_local_guard_allows_twice_the_hub_bound_for_the_first_part_then_the_
         let started = Instant::now();
         let e = c
             .sender
+            .queries()
             .stream(&SharedExport {}, options.clone())
             .await
             .err()
@@ -1458,6 +1476,7 @@ async fn the_local_guard_allows_twice_the_hub_bound_for_the_first_part_then_the_
     let idle = async {
         let mut stream = c
             .sender
+            .queries()
             .stream(&export(3, 30_000, None), options.clone())
             .await
             .unwrap();
@@ -1503,6 +1522,7 @@ async fn a_handler_error_item_is_the_last_item() {
     let c = caller(&hub.address()).await;
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(5, 0, Some(2)), StreamOptions::default())
         .await
         .unwrap();
@@ -1518,6 +1538,7 @@ async fn a_handler_error_item_is_the_last_item() {
     // An error before the first item fails the open.
     let e = c
         .sender
+        .queries()
         .stream(&export(5, 0, Some(0)), StreamOptions::default())
         .await
         .err()
@@ -1544,6 +1565,7 @@ async fn dropping_the_stream_cancels_the_handler() {
     };
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(1_000, 0, None), options)
         .await
         .unwrap();
@@ -1577,6 +1599,7 @@ async fn an_undecodable_part_fails_the_stream_and_cancels_the_handler() {
     let c = caller(&hub.address()).await;
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(3, 5_000, None), StreamOptions::default())
         .await
         .unwrap();
@@ -1621,6 +1644,7 @@ async fn a_gap_in_seq_fails_the_stream_as_lost_parts_and_cancels_the_handler() {
     let c = caller(&hub.address()).await;
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(3, 5_000, None), StreamOptions::default())
         .await
         .unwrap();
@@ -1668,6 +1692,7 @@ async fn an_end_counting_more_parts_than_arrived_fails_the_stream_as_lost_parts(
     let c = caller(&hub.address()).await;
     let mut stream = c
         .sender
+        .queries()
         .stream(&export(3, 5_000, None), StreamOptions::default())
         .await
         .unwrap();
@@ -1705,6 +1730,7 @@ async fn errors_before_the_first_part_map_to_the_unary_errors() {
     // No owner.
     let e = c
         .sender
+        .queries()
         .stream(&export(1, 0, None), StreamOptions::default())
         .await
         .err()
@@ -1720,7 +1746,7 @@ async fn errors_before_the_first_part_map_to_the_unary_errors() {
         "x1",
         {
             let mut r = HandlerRegistry::new();
-            r.command::<Fill, _, _>(|_, _| async move { Ok(()) });
+            r.command_handler::<Fill, _, _>(|_, _| async move { Ok(()) });
             r
         },
         2,
@@ -1736,6 +1762,7 @@ async fn errors_before_the_first_part_map_to_the_unary_errors() {
     }
     let e = c
         .sender
+        .queries()
         .stream(&AsStream {}, StreamOptions::default())
         .await
         .err()
@@ -1766,8 +1793,9 @@ async fn the_retry_policy_applies_until_the_first_part_only() {
     let probe = Arc::new(Probe::default());
     let query = export(1_000, 0, None);
     // NO_HANDLER until a handler registers: retried with fresh ids.
+    let queries = c.sender.queries();
     let (opened, h) = tokio::join!(
-        c.sender.stream(
+        queries.stream(
             &query,
             StreamOptions {
                 initial_credit: 8,
@@ -1826,8 +1854,9 @@ async fn a_stream_retries_only_before_its_first_part() {
     let probe = Arc::new(Probe::default());
     let query = export(1_000, 0, None);
     // NO_HANDLER until a handler registers: retried with fresh ids.
+    let queries = c.sender.queries();
     let (opened, h) = tokio::join!(
-        c.sender.stream(
+        queries.stream(
             &query,
             StreamOptions {
                 initial_credit: 8,
@@ -1905,7 +1934,7 @@ async fn a_reply_end_error_before_the_first_part_is_retried_like_an_error() {
         {
             let mut r = HandlerRegistry::new();
             let probe = Arc::clone(&hang);
-            r.shared_streaming_query::<SharedExport, _, _, _>(move |_, _| {
+            r.shared_streaming_query_handler::<SharedExport, _, _, _>(move |_, _| {
                 let probe = Arc::clone(&probe);
                 async move {
                     probe.started.fetch_add(1, Ordering::SeqCst);
@@ -1922,8 +1951,9 @@ async fn a_reply_end_error_before_the_first_part_is_retried_like_an_error() {
         None,
     )
     .await;
+    let queries = c.sender.queries();
     let (opened, owner) = tokio::join!(
-        c.sender.stream(&SharedExport {}, StreamOptions::default()),
+        queries.stream(&SharedExport {}, StreamOptions::default()),
         async {
             eventually("the mute owner got the stream", async || {
                 hang.started.load(Ordering::SeqCst) == 1
@@ -1963,6 +1993,7 @@ async fn a_shared_streaming_type_streams_from_one_owner_instance() {
     for _ in 0..2 {
         let mut stream = c
             .sender
+            .queries()
             .stream(&SharedExport {}, StreamOptions::default())
             .await
             .unwrap();
@@ -1991,6 +2022,7 @@ async fn a_pool_sends_each_stream_to_one_hub() {
     for _ in 0..4 {
         let mut stream = c
             .sender
+            .queries()
             .stream(&export(2, 0, None), StreamOptions::default())
             .await
             .unwrap();
@@ -2031,6 +2063,7 @@ async fn a_stream_dropped_while_its_write_is_blocked_leaves_nothing_pending() {
                     term: "x".repeat(size),
                 };
                 sender
+                    .queries()
                     .stream(&query, StreamOptions::default())
                     .await
                     .map(|_| ())

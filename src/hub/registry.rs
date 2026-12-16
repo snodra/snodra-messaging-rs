@@ -100,7 +100,7 @@ impl HandlerRegistry {
         Self::default()
     }
 
-    pub fn command<C, F, Fut>(&mut self, handler: F)
+    pub fn command_handler<C, F, Fut>(&mut self, handler: F)
     where
         C: Command,
         F: Fn(C, MessageContext) -> Fut + Send + Sync + 'static,
@@ -122,7 +122,7 @@ impl HandlerRegistry {
     }
 
     /// An exclusive query: this service is its only owner (`Register.query_types`).
-    pub fn query<Q, F, Fut>(&mut self, handler: F)
+    pub fn query_handler<Q, F, Fut>(&mut self, handler: F)
     where
         Q: Query,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -154,7 +154,7 @@ impl HandlerRegistry {
     ///
     /// # Panics
     /// When the type already has a handler here, shared or exclusive.
-    pub fn shared_query<Q, F, Fut>(&mut self, handler: F)
+    pub fn shared_query_handler<Q, F, Fut>(&mut self, handler: F)
     where
         Q: Query,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -182,13 +182,13 @@ impl HandlerRegistry {
     /// then a `ReplyEnd`. An `Err` item ends the stream with
     /// that error (`ReplyEnd{error}`, the stream dropped); a hub `Cancel` drops it silently. The
     /// handler permit is held for the whole stream. The type is announced in
-    /// `Register.query_types`; only a streaming request (`Sender::stream`) reaches the handler, a
+    /// `Register.query_types`; only a streaming request (`QueryBus::stream`) reaches the handler, a
     /// unary query to the type is answered `INVALID_REQUEST` here (the wrong mode is the
     /// caller's mistake, not retryable).
     ///
     /// # Panics
     /// When the type already has a handler here.
-    pub fn streaming_query<Q, F, Fut, S>(&mut self, handler: F)
+    pub fn streaming_query_handler<Q, F, Fut, S>(&mut self, handler: F)
     where
         Q: StreamingQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -212,11 +212,11 @@ impl HandlerRegistry {
 
     /// A shared streaming query (`Register.shared_query_types`): several services may own it;
     /// a stream goes to one instance of any owner. See
-    /// [`streaming_query`](Self::streaming_query) and [`shared_query`](Self::shared_query).
+    /// [`streaming_query_handler`](Self::streaming_query_handler) and [`shared_query_handler`](Self::shared_query_handler).
     ///
     /// # Panics
     /// When the type already has a handler here, shared or exclusive.
-    pub fn shared_streaming_query<Q, F, Fut, S>(&mut self, handler: F)
+    pub fn shared_streaming_query_handler<Q, F, Fut, S>(&mut self, handler: F)
     where
         Q: StreamingQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -252,7 +252,7 @@ impl HandlerRegistry {
     ///
     /// # Panics
     /// When the type already has a handler here.
-    pub fn subscription_query<Q, F, Fut>(&mut self, handler: F)
+    pub fn subscription_query_handler<Q, F, Fut>(&mut self, handler: F)
     where
         Q: SubscriptionQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -275,11 +275,11 @@ impl HandlerRegistry {
 
     /// A shared subscription query (`Register.shared_query_types`): several services may own
     /// it; a subscription reaches every instance of every owner. See
-    /// [`subscription_query`](Self::subscription_query) and [`shared_query`](Self::shared_query).
+    /// [`subscription_query_handler`](Self::subscription_query_handler) and [`shared_query_handler`](Self::shared_query_handler).
     ///
     /// # Panics
     /// When the type already has a handler here, shared or exclusive.
-    pub fn shared_subscription_query<Q, F, Fut>(&mut self, handler: F)
+    pub fn shared_subscription_query_handler<Q, F, Fut>(&mut self, handler: F)
     where
         Q: SubscriptionQuery,
         F: Fn(Q, MessageContext) -> Fut + Send + Sync + 'static,
@@ -306,22 +306,22 @@ impl HandlerRegistry {
     ///
     /// # Panics
     /// When this registry already has a handler of `E` whose version or schema differs from
-    /// `E`'s: see [`try_event`](Self::try_event).
-    pub fn event<E, F, Fut>(&mut self, handler: F)
+    /// `E`'s: see [`try_event_handler`](Self::try_event_handler).
+    pub fn event_handler<E, F, Fut>(&mut self, handler: F)
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.try_event::<E, F, Fut>(handler)
+        self.try_event_handler::<E, F, Fut>(handler)
             .unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// [`event`](Self::event), refusing instead of panicking: an
+    /// [`event_handler`](Self::event_handler), refusing instead of panicking: an
     /// [`InvalidContract`](MessagingError::InvalidContract) naming the event type and both
     /// handlers, when a handler of `E` registered here (the same processor) declares another
     /// version or schema. Nothing is registered then.
-    pub fn try_event<E, F, Fut>(&mut self, handler: F) -> Result<(), MessagingError>
+    pub fn try_event_handler<E, F, Fut>(&mut self, handler: F) -> Result<(), MessagingError>
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
@@ -330,22 +330,22 @@ impl HandlerRegistry {
         self.event_replayed::<E, F, Fut>(true, handler)
     }
 
-    /// [`event`](Self::event) for a handler that does not run again when its processor replays a
+    /// [`event_handler`](Self::event_handler) for a handler that does not run again when its processor replays a
     /// range after a reset: a handler with effects outside
     /// the service (an e-mail, a payment) that must happen once per record.
-    pub fn event_disallowing_replay<E, F, Fut>(&mut self, handler: F)
+    pub fn event_handler_disallowing_replay<E, F, Fut>(&mut self, handler: F)
     where
         E: Event,
         F: Fn(E, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), MessagingError>> + Send + 'static,
     {
-        self.try_event_disallowing_replay::<E, F, Fut>(handler)
+        self.try_event_handler_disallowing_replay::<E, F, Fut>(handler)
             .unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// [`event_disallowing_replay`](Self::event_disallowing_replay), refusing instead of
-    /// panicking (see [`try_event`](Self::try_event)).
-    pub fn try_event_disallowing_replay<E, F, Fut>(
+    /// [`event_handler_disallowing_replay`](Self::event_handler_disallowing_replay), refusing instead of
+    /// panicking (see [`try_event_handler`](Self::try_event_handler)).
+    pub fn try_event_handler_disallowing_replay<E, F, Fut>(
         &mut self,
         handler: F,
     ) -> Result<(), MessagingError>
@@ -438,7 +438,7 @@ impl HandlerRegistry {
     ///
     /// # Panics
     /// When `C` already has a handler here.
-    pub fn idempotent_command<C, F, Fut>(
+    pub fn idempotent_command_handler<C, F, Fut>(
         &mut self,
         calls: &ExternalCallsHandle,
         key: IdempotencyKey<C>,
@@ -451,7 +451,7 @@ impl HandlerRegistry {
     {
         let calls = calls.clone();
         let handler = Arc::new(handler);
-        self.command::<C, _, _>(move |command, ctx| {
+        self.command_handler::<C, _, _>(move |command, ctx| {
             let calls = calls.clone();
             let handler = Arc::clone(&handler);
             async move {
@@ -467,14 +467,14 @@ impl HandlerRegistry {
     }
 
     /// An idempotent event handler (an `@IdempotentHandler @EventHandler`): as
-    /// [`idempotent_command`](Self::idempotent_command), with the event's reply always `()`. Its
+    /// [`idempotent_command_handler`](Self::idempotent_command_handler), with the event's reply always `()`. Its
     /// body runs inside stage 1's transaction (a slow external call there holds the
     /// transaction open, prefer a command handler for those); the call record is written apart, so
     /// a rolled-back stage 1 does not forget a call that happened and the redelivery replays it.
     ///
     /// # Errors
-    /// As [`try_event`](Self::try_event).
-    pub fn idempotent_event<E, F, Fut>(
+    /// As [`try_event_handler`](Self::try_event_handler).
+    pub fn idempotent_event_handler<E, F, Fut>(
         &mut self,
         calls: &ExternalCallsHandle,
         key: IdempotencyKey<E>,
@@ -488,7 +488,7 @@ impl HandlerRegistry {
     {
         let calls = calls.clone();
         let handler = Arc::new(handler);
-        self.try_event::<E, _, _>(move |event, ctx| {
+        self.try_event_handler::<E, _, _>(move |event, ctx| {
             let calls = calls.clone();
             let handler = Arc::clone(&handler);
             async move {
@@ -646,19 +646,19 @@ impl HandlerRegistry {
         self.events.contains_key(type_name)
     }
 
-    pub(crate) fn command_handler(&self, type_name: &str) -> Option<&RequestHandler> {
+    pub(crate) fn command_handler_for(&self, type_name: &str) -> Option<&RequestHandler> {
         self.commands.get(type_name)
     }
 
-    pub(crate) fn query_handler(&self, type_name: &str) -> Option<&RequestHandler> {
+    pub(crate) fn query_handler_for(&self, type_name: &str) -> Option<&RequestHandler> {
         self.queries.get(type_name)
     }
 
-    pub(crate) fn stream_handler(&self, type_name: &str) -> Option<&StreamHandler> {
+    pub(crate) fn stream_handler_for(&self, type_name: &str) -> Option<&StreamHandler> {
         self.streams.get(type_name)
     }
 
-    pub(crate) fn subscription_handler(&self, type_name: &str) -> Option<&SubscriptionHandler> {
+    pub(crate) fn subscription_handler_for(&self, type_name: &str) -> Option<&SubscriptionHandler> {
         self.subscriptions.get(type_name)
     }
 

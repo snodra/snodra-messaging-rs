@@ -84,7 +84,7 @@ async fn owner(cfg: Config, price: u32) -> SnodraMessaging {
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .subscription_query::<Prices, _, _>(move |q, _| async move {
+        .subscription_query_handler::<Prices, _, _>(move |q, _| async move {
             Ok(Quote {
                 symbol: q.symbol,
                 price,
@@ -100,7 +100,7 @@ async fn shared_owner(cfg: Config, price: u32) -> SnodraMessaging {
     SnodraMessaging::builder(cfg)
         .await
         .unwrap()
-        .shared_subscription_query::<SharedPrices, _, _>(move |q, _| async move {
+        .shared_subscription_query_handler::<SharedPrices, _, _>(move |q, _| async move {
             Ok(Quote {
                 symbol: q.symbol,
                 price,
@@ -173,7 +173,7 @@ async fn the_initial_result_then_the_updates_of_both_owner_instances_then_comple
     }
 
     let sub = c
-        .sender()
+        .queries()
         .subscribe(
             &Prices {
                 symbol: "acme".into(),
@@ -246,7 +246,7 @@ async fn the_initial_result_then_the_updates_of_both_owner_instances_then_comple
 
     // An error of one owner instance ends it for the subscriber with that error.
     let sub = c
-        .sender()
+        .queries()
         .subscribe(
             &Prices {
                 symbol: "acme".into(),
@@ -307,7 +307,7 @@ async fn a_cancel_mid_way_reaches_every_owner_instance_and_max_results_ends_it_f
 
     // A cancel after one update: every owner instance is told by the hub.
     let sub = c
-        .sender()
+        .queries()
         .subscribe(&acme(), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -319,7 +319,7 @@ async fn a_cancel_mid_way_reaches_every_owner_instance_and_max_results_ends_it_f
     none_left().await;
     // The owners keep running: a new subscription works.
     let sub = c
-        .sender()
+        .queries()
         .subscribe(&acme(), SubscriptionOptions::default())
         .await
         .unwrap();
@@ -333,7 +333,7 @@ async fn a_cancel_mid_way_reaches_every_owner_instance_and_max_results_ends_it_f
 
     // max_results counts updates (not the initial result): the hub ends it and cancels the owners.
     let sub = c
-        .sender()
+        .queries()
         .subscribe(
             &acme(),
             SubscriptionOptions {
@@ -376,7 +376,7 @@ async fn an_owner_at_its_subscription_limit_fails_a_new_subscription_and_a_shutd
         symbol: "acme".into(),
     };
     let first = c
-        .sender()
+        .queries()
         .subscribe(&acme, SubscriptionOptions::default())
         .await
         .unwrap();
@@ -389,7 +389,7 @@ async fn an_owner_at_its_subscription_limit_fails_a_new_subscription_and_a_shutd
     // subscriber (the error is the call's, or comes right after the initial result) and
     // cancels o1's target of it. The first one is untouched.
     let error = match c
-        .sender()
+        .queries()
         .subscribe(&acme, SubscriptionOptions::default())
         .await
     {
@@ -437,7 +437,7 @@ async fn a_shared_subscription_type_reaches_every_instance_of_every_owner_servic
         assert!(app.await_registered(Duration::from_secs(15)).await.unwrap());
     }
     let sub = c
-        .sender()
+        .queries()
         .subscribe(
             &SharedPrices {
                 symbol: "acme".into(),

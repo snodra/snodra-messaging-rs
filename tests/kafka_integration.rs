@@ -195,7 +195,7 @@ async fn consumer_handles_once_and_dedupes() {
     let mut registry = HandlerRegistry::new();
     let seen = Arc::clone(&calls);
     let seen_user_w = Arc::clone(&seen_user);
-    registry.event::<Happened, _, _>(move |e, ctx| {
+    registry.event_handler::<Happened, _, _>(move |e, ctx| {
         let seen = Arc::clone(&seen);
         let seen_user_w = Arc::clone(&seen_user_w);
         async move {
@@ -312,7 +312,7 @@ async fn panicking_handler_is_retried_then_skipped() {
     let mut registry = HandlerRegistry::new();
     let a = Arc::clone(&attempts);
     let g = Arc::clone(&good);
-    registry.event::<Happened, _, _>(move |e, _| {
+    registry.event_handler::<Happened, _, _>(move |e, _| {
         let a = Arc::clone(&a);
         let g = Arc::clone(&g);
         async move {

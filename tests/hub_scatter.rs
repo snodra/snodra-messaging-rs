@@ -221,6 +221,7 @@ async fn two_owners_with_three_instances_give_three_parts_then_the_end() {
     let c = caller(&a).await;
     let result = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -258,6 +259,7 @@ async fn options_become_the_request_fields() {
     let t = target(&a, "svc-a", "a1", Behaviour::Answer).await;
     let c = caller(&a).await;
     c.sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -267,7 +269,11 @@ async fn options_become_the_request_fields() {
         priority: Some(7),
         retry: None,
     };
-    c.sender.scatter_gather(&find(), options).await.unwrap();
+    c.sender
+        .queries()
+        .scatter_gather(&find(), options)
+        .await
+        .unwrap();
     let sent = gathers(&hub).await;
     assert_eq!(sent.len(), 2);
     let (default, chosen) = (&sent[0], &sent[1]);
@@ -309,6 +315,7 @@ async fn configured_timeout_and_priority_apply_when_the_options_name_none() {
     )
     .await;
     c.sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -327,6 +334,7 @@ async fn a_failing_handler_is_an_error_part() {
     let c = caller(&a).await;
     let result = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -364,7 +372,12 @@ async fn a_target_that_does_not_answer_in_time_is_counted_timed_out() {
         ..ScatterOptions::default()
     };
     let started = Instant::now();
-    let result = c.sender.scatter_gather(&find(), options).await.unwrap();
+    let result = c
+        .sender
+        .queries()
+        .scatter_gather(&find(), options)
+        .await
+        .unwrap();
     assert!(
         started.elapsed() >= Duration::from_millis(250),
         "{:?}",
@@ -388,6 +401,7 @@ async fn an_error_on_the_gathers_end_is_the_callers_error() {
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
+            .queries()
             .scatter_gather(
                 &find(),
                 ScatterOptions {
@@ -441,7 +455,12 @@ async fn max_results_ends_the_gather_early() {
         ..ScatterOptions::default()
     };
     let started = Instant::now();
-    let result = c.sender.scatter_gather(&find(), options).await.unwrap();
+    let result = c
+        .sender
+        .queries()
+        .scatter_gather(&find(), options)
+        .await
+        .unwrap();
     assert!(
         started.elapsed() < Duration::from_millis(250),
         "{:?}",
@@ -470,6 +489,7 @@ async fn the_stream_yields_parts_in_arrival_order_and_completes_on_the_end() {
     let c = caller(&a).await;
     let stream = c
         .sender
+        .queries()
         .scatter_gather_stream(&find(), ScatterOptions::default());
     let mut stream = Box::pin(stream);
     let mut order = vec![];
@@ -495,6 +515,7 @@ async fn errors_before_any_target_map_to_the_unary_errors() {
     // No target.
     let e = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap_err();
@@ -517,6 +538,7 @@ async fn errors_before_any_target_map_to_the_unary_errors() {
     .await;
     let e = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap_err();
@@ -552,6 +574,7 @@ async fn parts_and_ends_of_unknown_requests_are_ignored() {
     hub.send_to_clients(stray_end).await;
     let result = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -578,7 +601,8 @@ async fn a_unary_query_ignores_parts_and_ends_carrying_its_id() {
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
-            .send_query(&find(), snodra_messaging::SendOptions::default())
+            .queries()
+            .send(&find(), snodra_messaging::SendOptions::default())
             .await
     });
     let id = loop {
@@ -622,6 +646,7 @@ async fn a_stream_lost_mid_gather_fails_it_with_hub_connection_lost() {
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
+            .queries()
             .scatter_gather(&find(), ScatterOptions::default())
             .await
     });
@@ -660,6 +685,7 @@ async fn the_retry_policy_repeats_the_whole_gather() {
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
+            .queries()
             .scatter_gather(&find(), ScatterOptions::default())
             .await
     });
@@ -689,6 +715,7 @@ async fn a_pool_sends_each_gather_to_one_hub() {
     for _ in 0..4 {
         let r = c
             .sender
+            .queries()
             .scatter_gather(&find(), ScatterOptions::default())
             .await
             .unwrap();
@@ -712,6 +739,7 @@ async fn a_pool_gather_whose_hub_breaks_fails_and_the_next_one_succeeds_on_the_o
     let sender = Arc::clone(&c.sender);
     let call = tokio::spawn(async move {
         sender
+            .queries()
             .scatter_gather(&find(), ScatterOptions::default())
             .await
     });
@@ -729,6 +757,7 @@ async fn a_pool_gather_whose_hub_breaks_fails_and_the_next_one_succeeds_on_the_o
     assert!(matches!(e, MessagingError::HubConnectionLost(_)), "{e:?}");
     let r = c
         .sender
+        .queries()
         .scatter_gather(&find(), ScatterOptions::default())
         .await
         .unwrap();
@@ -757,6 +786,7 @@ async fn a_gather_dropped_while_its_write_is_blocked_leaves_nothing_pending() {
             let query = if i < 24 { big.clone() } else { find() };
             tokio::spawn(async move {
                 sender
+                    .queries()
                     .scatter_gather(&query, ScatterOptions::default())
                     .await
             })

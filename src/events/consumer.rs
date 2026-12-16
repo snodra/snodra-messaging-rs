@@ -169,7 +169,7 @@ const PARK_RETRY: Duration = Duration::from_secs(1);
 /// its dead-letter mode and where its letters go.
 #[derive(Clone)]
 pub struct ProcessorSettings {
-    /// `default` or the name given to `event_in`.
+    /// `default` or the processing group.
     pub name: String,
     /// `<service>.<processor>` on the events source.
     pub subscription: SubscriptionSpec,
@@ -1308,7 +1308,7 @@ mod tests {
         let events: Arc<dyn EventStore> = Arc::clone(events) as Arc<dyn EventStore>;
         let mut registry = crate::hub::HandlerRegistry::new();
         let counted = Arc::clone(runs);
-        registry.event::<Happened, _, _>(move |_, _| {
+        registry.event_handler::<Happened, _, _>(move |_, _| {
             counted.fetch_add(1, Ordering::SeqCst);
             async { Err(MessagingError::Storage("the handler fails".into())) }
         });
@@ -1379,7 +1379,7 @@ mod tests {
         let events: Arc<dyn EventStore> = Arc::clone(events) as Arc<dyn EventStore>;
         let mut registry = crate::hub::HandlerRegistry::new();
         let counted = Arc::clone(runs);
-        registry.event::<Happened, _, _>(move |_, _| {
+        registry.event_handler::<Happened, _, _>(move |_, _| {
             counted.fetch_add(1, Ordering::SeqCst);
             async { Ok(()) }
         });
