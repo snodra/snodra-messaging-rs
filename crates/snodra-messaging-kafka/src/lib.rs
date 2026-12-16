@@ -370,22 +370,23 @@ impl KafkaConfig {
         if self.sasl_mechanism.is_some() {
             set.push((MECHANISM_VAR, &["sasl.mechanism", "sasl.mechanisms"]));
         }
-        if self.sasl_username.is_some() || self.sasl_password.is_some() {
-            set.push((USERNAME_VAR, &["sasl.username", "sasl.password"]));
+        if self.sasl_username.is_some() {
+            set.push((USERNAME_VAR, &["sasl.username"]));
+        }
+        if self.sasl_password.is_some() {
+            set.push((PASSWORD_VAR, &["sasl.password"]));
         }
         if self.tls_ca_file.is_some() {
             set.push((CA_VAR, &["ssl.ca.location", "ssl.ca.pem"]));
         }
-        if self.tls_client_cert_file.is_some() || self.tls_client_key_file.is_some() {
+        if self.tls_client_cert_file.is_some() {
             set.push((
                 CERT_VAR,
-                &[
-                    "ssl.certificate.location",
-                    "ssl.certificate.pem",
-                    "ssl.key.location",
-                    "ssl.key.pem",
-                ],
+                &["ssl.certificate.location", "ssl.certificate.pem"],
             ));
+        }
+        if self.tls_client_key_file.is_some() {
+            set.push((KEY_VAR, &["ssl.key.location", "ssl.key.pem"]));
         }
         set
     }
@@ -1209,8 +1210,50 @@ mod tests {
             ("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD", "x"),
         ]);
         assert!(
-            m.contains("SNODRA_KAFKA_SASL_USERNAME")
+            m.contains("SNODRA_KAFKA_SASL_PASSWORD")
                 && m.contains("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD"),
+            "{m}"
+        );
+    }
+
+    /// A clash names the subset variable that sets the clashing key, not its group's first one.
+    #[test]
+    fn a_clash_names_the_subset_variable_of_the_clashing_key() {
+        let m = refusal(&[
+            ("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN"),
+            ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+            ("SNODRA_KAFKA_SASL_PASSWORD", "x"),
+            ("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD", "x"),
+        ]);
+        assert!(
+            m.contains("SNODRA_KAFKA_SASL_PASSWORD and SNODRA_KAFKA_PROPERTY_SASL_PASSWORD"),
+            "{m}"
+        );
+        assert!(!m.contains("SNODRA_KAFKA_SASL_USERNAME and"), "{m}");
+        let m = refusal(&[
+            ("SNODRA_KAFKA_TLS_CLIENT_CERT_FILE", "/c.pem"),
+            ("SNODRA_KAFKA_TLS_CLIENT_KEY_FILE", "/k.pem"),
+            ("SNODRA_KAFKA_PROPERTY_SSL_KEY_LOCATION", "/other.pem"),
+        ]);
+        assert!(
+            m.contains(
+                "SNODRA_KAFKA_TLS_CLIENT_KEY_FILE and SNODRA_KAFKA_PROPERTY_SSL_KEY_LOCATION"
+            ),
+            "{m}"
+        );
+        // In code: the field's variable is named too.
+        let mut c = KafkaConfig::from_vars(env(&[
+            ("SNODRA_KAFKA_TLS_CLIENT_CERT_FILE", "/c.pem"),
+            ("SNODRA_KAFKA_TLS_CLIENT_KEY_FILE", "/k.pem"),
+        ]))
+        .unwrap();
+        c = c.property("ssl.key.location", "/other.pem");
+        let m = match c.validate() {
+            Err(EventStoreError::Invalid(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            m.contains("SNODRA_KAFKA_TLS_CLIENT_KEY_FILE and the property ssl.key.location"),
             "{m}"
         );
     }
