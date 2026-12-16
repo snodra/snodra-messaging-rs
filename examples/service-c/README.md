@@ -87,10 +87,11 @@ The pure parts (the switch, the views of a letter, of a retry result and of a re
 `src/audit.rs`; smoke steps 26 to 26h drive the HTTP side against the real hub, Kafka and MongoDB, and steps 27 to 27e pause, resume
 and reset `audit` and retry and discard its letters through the hub's HTTP API.
 
-Configuration is the crate's `Config::from_env`: `SNODRA_SERVICE_NAME` (`service-c`), `SNODRA_SERVER_ADDRESS`,
-`SNODRA_KAFKA_BOOTSTRAP`, `SNODRA_INSTANCE_ID` (default a fresh UUID), `RUST_LOG` (default `info`), and the service's own
-`SNODRA_MONGODB_URI` (its database, the message store of `snodra-messaging-mongo`, whose indexes `start()` creates
-with the config's retentions).
+Configuration is the shared variables every Snodra library reads: the crate's `Config::from_env`
+(`SNODRA_SERVICE_NAME`, `service-c`; `SNODRA_SERVER_ADDRESS`; `SNODRA_INSTANCE_ID`, default a fresh UUID), the Kafka
+add-on's `KafkaConfig::from_env` (`SNODRA_KAFKA_BOOTSTRAP_SERVERS`), `SNODRA_STORE_MONGO_URI` (the message store of
+`snodra-messaging-mongo`, whose indexes `start()` creates with the config's retentions; its database is the one the URI
+names, or `SNODRA_STORE_MONGO_DATABASE`), and `RUST_LOG` (default `info`).
 
 Metrics (the signal names: https://snodra.damoreira.com/docs/integrations/opentelemetry/#signal-names): with `SNODRA_OTLP_ENDPOINT` set (OTLP/gRPC, e.g.
 `http://otel-lgtm:4317`) `src/telemetry.rs` installs an OTLP meter provider as the global one before the messaging is
@@ -107,6 +108,6 @@ service-a's).
 Run from the IDE against the sandbox infrastructure:
 
 ```bash
-SNODRA_SERVICE_NAME=service-c SNODRA_SERVER_ADDRESS=static://localhost:7002 SNODRA_KAFKA_BOOTSTRAP=localhost:9092 \
-SNODRA_MONGODB_URI='mongodb://localhost:27017/service-c?replicaSet=rs0&directConnection=true' cargo run -p service-c
+SNODRA_SERVICE_NAME=service-c SNODRA_SERVER_ADDRESS=static://localhost:7002 SNODRA_KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
+SNODRA_STORE_MONGO_URI='mongodb://localhost:27017/service-c?replicaSet=rs0&directConnection=true' cargo run -p service-c
 ```

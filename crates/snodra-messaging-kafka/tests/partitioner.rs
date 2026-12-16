@@ -126,12 +126,16 @@ async fn a_key_lands_on_the_partition_the_java_default_partitioner_gives_it_unle
 
     // SNODRA_KAFKA_PROPERTY_PARTITIONER still chooses another one.
     let config = KafkaConfig::from_vars([
-        ("SNODRA_KAFKA_BOOTSTRAP".to_string(), bootstrap.clone()),
+        (
+            "SNODRA_KAFKA_BOOTSTRAP_SERVERS".to_string(),
+            bootstrap.clone(),
+        ),
         (
             "SNODRA_KAFKA_PROPERTY_PARTITIONER".to_string(),
             "fnv1a".to_string(),
         ),
-    ]);
+    ])
+    .unwrap();
     assert_eq!(config.producer_properties["partitioner"], "fnv1a");
     let overridden = published_partitions(config, &bootstrap).await;
     assert_eq!(overridden.len(), JAVA_PARTITIONS.len());

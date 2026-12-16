@@ -156,6 +156,7 @@ impl KafkaExternalSource {
             &self.topic,
             &self.properties,
             false,
+            crate::Timings::default(),
         )?;
         Ok(Box::new(subscription))
     }

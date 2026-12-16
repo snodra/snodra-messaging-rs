@@ -103,15 +103,25 @@ async fn main() -> Result<(), MessagingError> {
     let increment_service = service.clone();
     // The message store: the service's own MongoDB database (a replica set); `start` creates its
     // indexes with the retentions of the config.
-    let mongo = mongodb::Client::with_uri_str(&required_env("SNODRA_MONGODB_URI")?)
+    let mongo = mongodb::Client::with_uri_str(&required_env("SNODRA_STORE_MONGO_URI")?)
         .await
         .map_err(|e| MessagingError::Storage(e.to_string()))?;
-    let db = mongo.default_database().ok_or_else(|| {
-        MessagingError::InvalidMessage("SNODRA_MONGODB_URI must name a database".into())
-    })?;
+    // SNODRA_STORE_MONGO_DATABASE wins over the database the URI names.
+    let db = match std::env::var("SNODRA_STORE_MONGO_DATABASE")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+    {
+        Some(name) => mongo.database(name.trim()),
+        None => mongo.default_database().ok_or_else(|| {
+            MessagingError::InvalidMessage(
+                "SNODRA_STORE_MONGO_URI names no database: set SNODRA_STORE_MONGO_DATABASE".into(),
+            )
+        })?,
+    };
     let store = MongoStore::new(mongo, db);
-    // The event store: Kafka (`SNODRA_KAFKA_BOOTSTRAP`), and the printer's partner topic on it.
-    let kafka = KafkaConfig::from_env();
+    // The event store: Kafka (`SNODRA_KAFKA_BOOTSTRAP_SERVERS` and the shared security
+    // variables), and the printer's partner topic on it.
+    let kafka = KafkaConfig::from_env()?;
     let printer_source = KafkaExternalSource::new(
         printer::SOURCE,
         ExternalSource::new(&banners.reply.topic),

@@ -17,14 +17,13 @@ use snodra_messaging::event_store::{EventStoreError, ReplayRange, ResetTarget, S
 use crate::external::reject_fixed_keys;
 use crate::{consumer_config, failed};
 
-/// How long one Kafka call of a reset may take.
-const KAFKA_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// The Kafka side of a reset of one subscription's group.
 pub struct KafkaAdmin {
     consumer: BaseConsumer,
     group: String,
     topic: String,
+    /// How long one Kafka call of a reset may take (`SNODRA_KAFKA_ADMIN_TIMEOUT_MS`).
+    timeout: Duration,
 }
 
 impl KafkaAdmin {
@@ -33,6 +32,7 @@ impl KafkaAdmin {
         group: &str,
         topic: &str,
         properties: &HashMap<String, String>,
+        timeout: Duration,
     ) -> Result<KafkaAdmin, EventStoreError> {
         reject_fixed_keys("the Kafka properties", properties).map_err(EventStoreError::Invalid)?;
         let consumer: BaseConsumer = consumer_config(bootstrap_servers, group, properties)
@@ -42,13 +42,14 @@ impl KafkaAdmin {
             consumer,
             group: group.to_string(),
             topic: topic.to_string(),
+            timeout,
         })
     }
 
     fn partitions(&self) -> Result<Vec<i32>, EventStoreError> {
         let metadata = self
             .consumer
-            .fetch_metadata(Some(&self.topic), KAFKA_TIMEOUT)
+            .fetch_metadata(Some(&self.topic), self.timeout)
             .map_err(failed)?;
         let topic = metadata
             .topics()
@@ -63,7 +64,7 @@ impl KafkaAdmin {
 
     fn watermarks(&self, partition: i32) -> Result<(i64, i64), EventStoreError> {
         self.consumer
-            .fetch_watermarks(&self.topic, partition, KAFKA_TIMEOUT)
+            .fetch_watermarks(&self.topic, partition, self.timeout)
             .map_err(failed)
     }
 
@@ -74,7 +75,7 @@ impl KafkaAdmin {
         }
         let committed = self
             .consumer
-            .committed_offsets(tpl, KAFKA_TIMEOUT)
+            .committed_offsets(tpl, self.timeout)
             .map_err(failed)?;
         Ok(partitions
             .iter()
@@ -113,7 +114,7 @@ impl KafkaAdmin {
                 }
                 let found = self
                     .consumer
-                    .offsets_for_times(tpl, KAFKA_TIMEOUT)
+                    .offsets_for_times(tpl, self.timeout)
                     .map_err(failed)?;
                 for &p in &partitions {
                     let offset = match found.find_partition(&self.topic, p).map(|e| e.offset()) {
@@ -164,7 +165,7 @@ impl SubscriptionAdmin for KafkaAdmin {
     fn members(&self) -> Result<Vec<String>, EventStoreError> {
         let groups = self
             .consumer
-            .fetch_group_list(Some(&self.group), KAFKA_TIMEOUT)
+            .fetch_group_list(Some(&self.group), self.timeout)
             .map_err(failed)?;
         Ok(groups
             .groups()

@@ -770,7 +770,7 @@ impl SnodraMessagingBuilder {
     /// [`crate::external::sources`].
     ///
     /// ```ignore
-    /// let partner = KafkaExternalSource::new("printer-banner", ExternalSource::new("partner.printer.banner"), "svc", "kafka:19092")?;
+    /// let partner = KafkaExternalSource::new("printer-banner", ExternalSource::new("partner.printer.banner"), "svc", "broker:19092")?;
     /// builder.external_source("printer-banner", partner, |record: &ExternalRecord| {
     ///     // A record that is not a reply never will be: InvalidMessage skips it at once (a bare
     ///     // `?` would make it Serialization, retried up to the attempt limit first).

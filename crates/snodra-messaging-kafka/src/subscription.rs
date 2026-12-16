@@ -12,8 +12,9 @@
 //!   are dropped (and the partition sought back again) until the sought record comes.
 //! - **Pause** pauses the assigned partitions and every partition assigned later; a record
 //!   fetched before the pause is not handed out, its partition is sought back to it.
-//! - **Status** is read by a task of the subscription itself every [`OFFSETS_REFRESH`]
-//!   (committed offsets and high watermarks, on a blocking thread); [`segments`] only reads what
+//! - **Status** is read by a task of the subscription itself every status refresh
+//!   (`SNODRA_KAFKA_STATUS_REFRESH_MS`, 1 s: committed offsets and high watermarks, each call
+//!   bounded by the admin timeout, on a blocking thread); [`segments`] only reads what
 //!   it last found, plus the acknowledgements made since.
 //! - **Errors** librdkafka recovers from (a client error, a failed rebalance, a receive error of a
 //!   partition) are logged and kept for [`take_error`]; only a fatal consumer error ends the
@@ -43,15 +44,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::external::reject_fixed_keys;
-use crate::{consumer_config, failed};
+use crate::{Timings, consumer_config, failed};
 
-/// How long the status refresher waits between two reads of the committed offsets and the high
-/// watermarks (at most every 5 s).
-pub const OFFSETS_REFRESH: Duration = Duration::from_secs(5);
-/// Until the first read of an assignment's offsets: how long between two tries.
+/// Until the first read of an assignment's offsets: how long between two tries (never longer
+/// than the status refresh).
 const OFFSETS_FIRST: Duration = Duration::from_millis(500);
-/// How long one committed-offsets or watermark request may take.
-const OFFSETS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Between a record that arrived while paused (fetched before the pause) and the next poll.
 const PAUSED_POLL: Duration = Duration::from_millis(100);
 /// Between a receive error and the next poll.
@@ -270,6 +267,7 @@ impl KafkaSubscription {
         topic: &str,
         properties: &HashMap<String, String>,
         own_topic: bool,
+        timings: Timings,
     ) -> Result<KafkaSubscription, EventStoreError> {
         reject_fixed_keys("the Kafka properties", properties).map_err(EventStoreError::Invalid)?;
         if topic.trim().is_empty() {
@@ -277,7 +275,7 @@ impl KafkaSubscription {
         }
         let shared = Arc::new(Shared::new(topic, own_topic));
         let consumer: Consumer_ =
-            subscription_config(bootstrap_servers, group, properties, own_topic)
+            subscription_config(bootstrap_servers, group, properties, own_topic, timings)
                 .create_with_context(SubscriptionContext {
                     shared: Arc::clone(&shared),
                 })
@@ -289,6 +287,7 @@ impl KafkaSubscription {
             Arc::clone(&consumer),
             Arc::clone(&shared),
             cancel.clone(),
+            timings,
         ));
         Ok(KafkaSubscription {
             consumer,
@@ -358,14 +357,20 @@ impl KafkaSubscription {
 }
 
 /// The consumer settings of a subscription: the store's own topics may be created by their first
-/// record, a partner's are never created (whatever its `properties` say).
+/// record, a partner's are never created (whatever its `properties` say); the consumer keeps at
+/// most `max_poll_records` records fetched ahead per partition (`queued.min.messages`, unless the
+/// properties set it).
 fn subscription_config(
     bootstrap_servers: &str,
     group: &str,
     properties: &HashMap<String, String>,
     own_topic: bool,
+    timings: Timings,
 ) -> ClientConfig {
     let mut config = consumer_config(bootstrap_servers, group, properties);
+    if !properties.contains_key("queued.min.messages") {
+        config.set("queued.min.messages", timings.max_poll_records.to_string());
+    }
     config.set(
         "allow.auto.create.topics",
         if own_topic { "true" } else { "false" },
@@ -599,13 +604,18 @@ impl Subscription for KafkaSubscription {
     }
 }
 
-/// Every [`OFFSETS_REFRESH`] (sooner until an assignment's first read): the group's committed
+/// Every status refresh (sooner until an assignment's first read): the group's committed
 /// offsets and the high watermarks of the assigned partitions, on a blocking thread (librdkafka's
-/// calls block; the subscription never waits for them).
-async fn refresh(consumer: Arc<Consumer_>, shared: Arc<Shared>, cancel: CancellationToken) {
+/// calls block, each bounded by the admin timeout; the subscription never waits for them).
+async fn refresh(
+    consumer: Arc<Consumer_>,
+    shared: Arc<Shared>,
+    cancel: CancellationToken,
+    timings: Timings,
+) {
     loop {
         let partitions = shared.assigned();
-        let mut wait = OFFSETS_FIRST;
+        let mut wait = OFFSETS_FIRST.min(timings.status_refresh);
         if !partitions.is_empty() {
             let read = {
                 let (consumer, shared, partitions) = (
@@ -616,7 +626,13 @@ async fn refresh(consumer: Arc<Consumer_>, shared: Arc<Shared>, cancel: Cancella
                 {
                     let cancel = cancel.clone();
                     tokio::task::spawn_blocking(move || {
-                        read_offsets(&consumer, &shared, &partitions, &cancel)
+                        read_offsets(
+                            &consumer,
+                            &shared,
+                            &partitions,
+                            &cancel,
+                            timings.admin_timeout,
+                        )
                     })
                 }
             };
@@ -626,7 +642,7 @@ async fn refresh(consumer: Arc<Consumer_>, shared: Arc<Shared>, cancel: Cancella
                 .iter()
                 .all(|p| known.get(p).is_some_and(|o| o.high.is_some()))
             {
-                wait = OFFSETS_REFRESH;
+                wait = timings.status_refresh;
             }
         }
         tokio::select! {
@@ -642,12 +658,12 @@ fn read_offsets(
     shared: &Shared,
     partitions: &[i32],
     cancel: &CancellationToken,
+    timeout: Duration,
 ) {
     if cancel.is_cancelled() {
         return;
     }
-    let committed = match consumer.committed_offsets(shared.partitions(partitions), OFFSETS_TIMEOUT)
-    {
+    let committed = match consumer.committed_offsets(shared.partitions(partitions), timeout) {
         Ok(list) => Some(list),
         Err(e) => {
             tracing::debug!(topic = %shared.topic, "committed offsets not read: {e}");
@@ -664,7 +680,7 @@ fn read_offsets(
                 _ => None,
             }
         });
-        let high = match consumer.fetch_watermarks(&shared.topic, p, OFFSETS_TIMEOUT) {
+        let high = match consumer.fetch_watermarks(&shared.topic, p, timeout) {
             Ok((_, high)) => Some(high),
             Err(e) => {
                 tracing::debug!(topic = %shared.topic, partition = p, "watermarks not read: {e}");
@@ -695,8 +711,15 @@ mod tests {
     /// core races `next` with its timers) gives the error to the next call, and every call after.
     #[tokio::test]
     async fn a_fatal_error_is_returned_by_every_next_even_after_a_dropped_one() {
-        let mut sub =
-            KafkaSubscription::join("127.0.0.1:1", "g", "t", &HashMap::new(), true).unwrap();
+        let mut sub = KafkaSubscription::join(
+            "127.0.0.1:1",
+            "g",
+            "t",
+            &HashMap::new(),
+            true,
+            Timings::default(),
+        )
+        .unwrap();
         sub.broken = Some(EventStoreError::Failed("kafka: fatal".into()));
         for _ in 0..2 {
             let next = tokio::time::timeout(Duration::from_secs(5), sub.next()).await;
@@ -721,11 +744,11 @@ mod tests {
 
     #[test]
     fn the_stores_own_topics_may_be_created_a_partners_never() {
-        let own = subscription_config("h:1", "g", &HashMap::new(), true);
+        let own = subscription_config("h:1", "g", &HashMap::new(), true, Timings::default());
         assert_eq!(own.get("allow.auto.create.topics"), Some("true"));
         // Even a property saying otherwise does not create a partner's topic.
         let props = HashMap::from([("allow.auto.create.topics".to_string(), "true".to_string())]);
-        let partner = subscription_config("h:1", "g", &props, false);
+        let partner = subscription_config("h:1", "g", &props, false, Timings::default());
         assert_eq!(partner.get("allow.auto.create.topics"), Some("false"));
         assert_eq!(partner.get("group.id"), Some("g"));
         assert_eq!(partner.get("enable.auto.commit"), Some("false"));

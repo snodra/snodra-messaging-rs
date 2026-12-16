@@ -46,8 +46,9 @@ use snodra_messaging::{Config, MessagingError, SnodraMessaging};
 use snodra_messaging_kafka::{KafkaConfig, KafkaEventStore};
 
 # async fn run(store: Arc<dyn MessageStore>) -> Result<(), MessagingError> {
-// SNODRA_KAFKA_BOOTSTRAP and SNODRA_KAFKA_PROPERTY_*; nothing connects before the first call.
-let events = KafkaEventStore::new(KafkaConfig::from_env())?;
+// SNODRA_KAFKA_BOOTSTRAP_SERVERS, the shared security subset and SNODRA_KAFKA_PROPERTY_*;
+// nothing connects before the first call.
+let events = KafkaEventStore::new(KafkaConfig::from_env()?)?;
 let app = SnodraMessaging::builder(Config::from_env()?)
     .await?
     .event_store(Arc::new(events)) // where the relay publishes and the processors read
@@ -60,15 +61,35 @@ let app = SnodraMessaging::builder(Config::from_env()?)
 
 ### Settings
 
-`KafkaConfig::from_env()` reads `SNODRA_KAFKA_BOOTSTRAP` (a `host:port` list, `kafka:19092` by default) and every
-`SNODRA_KAFKA_PROPERTY_<NAME>`: a librdkafka property for every client the store creates, its name the `<NAME>` in
-lower case with `_` standing for `.` and `__` for a literal `_` (`SNODRA_KAFKA_PROPERTY_SECURITY_PROTOCOL=SASL_SSL`
-is `security.protocol`). In code, `KafkaConfig::property`, `producer_property` and `consumer_property` add one for
-every client, the producer only or the consumers only; a later one of the same name wins, and the keys the store
-fixes itself (`FIXED_KEYS`: the servers, the group, the deserializers, auto-commit) are refused when the store or
-browser opens. `KafkaConfig::browse` sets the browser's topics and bounds. Values never appear in `Debug` output or
-logs. The source topic and the dead-letter mode are the core `Config`'s (`SNODRA_EVENTS_SOURCE`,
-`SNODRA_EVENTS_DEAD_LETTER_MODE`).
+`KafkaConfig::from_env()` reads the variables every Snodra library shares
+([configuration](https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on)):
+
+| Variable | Default | Sets |
+|---|---|---|
+| `SNODRA_KAFKA_BOOTSTRAP_SERVERS` | `broker:19092` | `bootstrap.servers` (`SNODRA_KAFKA_BOOTSTRAP` is refused, naming it) |
+| `SNODRA_KAFKA_SECURITY_PROTOCOL` | none | `security.protocol`: `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL` |
+| `SNODRA_KAFKA_SASL_MECHANISM` | none | `sasl.mechanism`: `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+| `SNODRA_KAFKA_SASL_USERNAME`, `SNODRA_KAFKA_SASL_PASSWORD` (or `_PASSWORD_FILE`, which wins) | none | `sasl.username`, `sasl.password` |
+| `SNODRA_KAFKA_TLS_CA_FILE` | none | `ssl.ca.location` |
+| `SNODRA_KAFKA_TLS_CLIENT_CERT_FILE`, `SNODRA_KAFKA_TLS_CLIENT_KEY_FILE` | none | `ssl.certificate.location`, `ssl.key.location` |
+| `SNODRA_KAFKA_ADMIN_TIMEOUT_MS` (or `SNODRA_KAFKA_ADMIN_TIMEOUT=10s`) | 10 s | the most one call to the brokers waits (a reset's calls, a status refresh's offsets) |
+| `SNODRA_KAFKA_STATUS_REFRESH_MS` (or `SNODRA_KAFKA_STATUS_REFRESH=1s`) | 1 s | how often a subscription refreshes the offsets its lag is counted against |
+| `SNODRA_KAFKA_MAX_POLL_RECORDS` | 100 | the records a subscription keeps fetched ahead per partition (`queued.min.messages`) |
+
+A security variable left unset sets nothing: librdkafka's default applies. An incomplete pair fails at startup naming
+what is set and what it needs (a user without a password or a mechanism, a password without a user, a certificate
+without its key or the reverse), and so does a security variable together with the same librdkafka key in the
+pass-through (`SNODRA_KAFKA_PROPERTY_SECURITY_PROTOCOL` with `SNODRA_KAFKA_SECURITY_PROTOCOL`, even when they agree).
+A blank variable is unset.
+
+The pass-through is every `SNODRA_KAFKA_PROPERTY_<NAME>`: a librdkafka property for every client the store creates,
+its name the `<NAME>` in lower case with `_` standing for `.` and `__` for a literal `_`
+(`SNODRA_KAFKA_PROPERTY_LINGER_MS=5` is `linger.ms`). In code, the `KafkaConfig` fields set the shared settings, and
+`KafkaConfig::property`, `producer_property` and `consumer_property` add one for every client, the producer only or
+the consumers only; a later one of the same name wins, and the keys the store fixes itself (`FIXED_KEYS`: the servers,
+the group, the deserializers, auto-commit) are refused when the store or browser opens. `KafkaConfig::browse` sets the
+browser's topics and bounds. Values never appear in `Debug` output or logs. The source topic and the dead-letter mode
+are the core `Config`'s (`SNODRA_EVENTS_SOURCE`, `SNODRA_EVENTS_DEAD_LETTER_MODE`).
 
 ### Guarantees
 
@@ -85,7 +106,7 @@ name is its consumer group, `<prefix>.<processor>`.
 - A dead letter goes to `<topic>.dlt`.
 
 The store declares all four capabilities: `replay` (a reset of a group's offsets, `KafkaAdmin`), `lag` (committed
-offsets against the high watermarks, refreshed every 5 s), `native-dead-letter` and `browse` (`KafkaBrowser`: search,
+offsets against the high watermarks, refreshed every second by default), `native-dead-letter` and `browse` (`KafkaBrowser`: search,
 one record, the topics, the groups' lag and the tail, read-only, never a group of its own).
 
 ### A partner's topic
@@ -112,7 +133,7 @@ let printer = KafkaExternalSource::new(
     "printer-banner",                                // the source's name: its group and dedupe ids
     ExternalSource::new("printer.banner.events"),    // the partner's topic
     "orders-service",                                // the group: orders-service.external.printer-banner
-    "kafka:19092",                                   // the cluster, unless the source names its own
+    "broker:19092",                                  // the cluster, unless the source names its own
 )?;
 Ok(builder.external_source("printer-banner", printer, |record: &ExternalRecord| {
     // A record that will never parse: InvalidMessage skips it at once.

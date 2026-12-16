@@ -9,14 +9,18 @@
 //! `<topic>.dlt`.
 //!
 //! Capabilities: all four. `replay` (reset a group's offsets, [`KafkaAdmin`]), `lag` (committed
-//! offsets and high watermarks, refreshed by the subscription every [`OFFSETS_REFRESH`]),
+//! offsets and high watermarks, refreshed by the subscription every
+//! [`KafkaConfig::status_refresh`]),
 //! `native-dead-letter` (`.dlt` topics) and `browse` ([`KafkaBrowser`]: search, one record, the
 //! topics, the consumer groups' lag and the tail, read-only, never a group of its own).
 //!
-//! Settings ([`KafkaConfig`]): the bootstrap servers (`SNODRA_KAFKA_BOOTSTRAP`, default
-//! `kafka:19092`), extra librdkafka properties (security, for example) for every client the
-//! store creates, for its producer only or for its consumers only (the browser's consumers
-//! included), and the browser's sources and bounds ([`KafkaConfig::browse`]).
+//! Settings ([`KafkaConfig`]): the bootstrap servers (`SNODRA_KAFKA_BOOTSTRAP_SERVERS`, default
+//! `broker:19092`), the security subset every Snodra library shares
+//! (`SNODRA_KAFKA_SECURITY_PROTOCOL`, `SNODRA_KAFKA_SASL_*`, `SNODRA_KAFKA_TLS_*`, mapped onto
+//! librdkafka's keys), the admin timeout, the status refresh and the poll size, extra librdkafka
+//! properties for every client the store creates, for its producer only or for its consumers only
+//! (the browser's consumers included), and the browser's sources and bounds
+//! ([`KafkaConfig::browse`]).
 //!
 //! **Properties from the environment** ([`KafkaConfig::from_env`]): every variable
 //! `SNODRA_KAFKA_PROPERTY_<NAME>` is a property for every client, its name the `<NAME>` in lower
@@ -53,11 +57,14 @@ pub struct ReadmeDoctests;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::FutureProducer;
+use snodra_messaging::env;
 use snodra_messaging::event_store::browse::BrowseSettings;
 use snodra_messaging::event_store::{
     Capability, EventBrowser, EventStore, EventStoreError, OutgoingEvent, Subscription,
@@ -74,7 +81,7 @@ pub use admin::KafkaAdmin;
 pub use browser::{BROWSER_GROUP_PREFIX, CLOSE_GRACE, KafkaBrowser, MAX_GROUPS, TO_SKEW};
 pub use external::{ExternalSource, FIXED_KEYS, KafkaExternalSource};
 pub use publish::{DEFAULT_PARTITIONER, SEND_TIMEOUT};
-pub use subscription::{KafkaSubscription, OFFSETS_REFRESH};
+pub use subscription::KafkaSubscription;
 
 /// The name this add-on reports as the processors' event store.
 pub const NAME: &str = "kafka";
@@ -90,64 +97,212 @@ pub const PROPERTY_PREFIX: &str = "SNODRA_KAFKA_PROPERTY_";
 /// would log them as ignored.
 pub const PRODUCER_ONLY: [&str; 1] = ["partitioner"];
 
-/// How the store reaches Kafka. Its `Debug` shows the properties' names, never their values.
+/// The bootstrap servers when none is configured (`SNODRA_KAFKA_BOOTSTRAP_SERVERS`).
+pub const DEFAULT_BOOTSTRAP_SERVERS: &str = "broker:19092";
+/// The most one call to the brokers waits when nothing sets it (`SNODRA_KAFKA_ADMIN_TIMEOUT_MS`).
+pub const DEFAULT_ADMIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a subscription refreshes the end offsets its lag is counted against when nothing sets
+/// it (`SNODRA_KAFKA_STATUS_REFRESH_MS`).
+pub const DEFAULT_STATUS_REFRESH: Duration = Duration::from_secs(1);
+/// The most records a subscription's consumer keeps fetched ahead when nothing sets it
+/// (`SNODRA_KAFKA_MAX_POLL_RECORDS`).
+pub const DEFAULT_MAX_POLL_RECORDS: u32 = 100;
+
+/// The values of `SNODRA_KAFKA_SECURITY_PROTOCOL`.
+pub const SECURITY_PROTOCOLS: [&str; 4] = ["PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"];
+/// The values of `SNODRA_KAFKA_SASL_MECHANISM`.
+pub const SASL_MECHANISMS: [&str; 3] = ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"];
+
+const PROTOCOL_VAR: &str = "SNODRA_KAFKA_SECURITY_PROTOCOL";
+const MECHANISM_VAR: &str = "SNODRA_KAFKA_SASL_MECHANISM";
+const USERNAME_VAR: &str = "SNODRA_KAFKA_SASL_USERNAME";
+const PASSWORD_VAR: &str = "SNODRA_KAFKA_SASL_PASSWORD";
+const PASSWORD_FILE_VAR: &str = "SNODRA_KAFKA_SASL_PASSWORD_FILE";
+const CA_VAR: &str = "SNODRA_KAFKA_TLS_CA_FILE";
+const CERT_VAR: &str = "SNODRA_KAFKA_TLS_CLIENT_CERT_FILE";
+const KEY_VAR: &str = "SNODRA_KAFKA_TLS_CLIENT_KEY_FILE";
+
+/// The add-on's old names, refused naming their replacement.
+const OLD_NAMES: [(&str, &str); 1] = [("SNODRA_KAFKA_BOOTSTRAP", "SNODRA_KAFKA_BOOTSTRAP_SERVERS")];
+
+/// How the store reaches Kafka. Its `Debug` shows the properties' names, never their values, and
+/// never the SASL password.
+///
+/// The **shared security subset** (`SNODRA_KAFKA_SECURITY_PROTOCOL`, `SNODRA_KAFKA_SASL_*`,
+/// `SNODRA_KAFKA_TLS_*`, the same variables in every Snodra library) maps onto librdkafka's keys:
+/// `security.protocol`, `sasl.mechanism`, `sasl.username` and `sasl.password`, `ssl.ca.location`,
+/// `ssl.certificate.location` and `ssl.key.location`, for every client. A subset field that is
+/// `None` sets nothing (librdkafka's default applies, or the pass-through's). A subset field and
+/// one of the keys it stands for in the pass-through (`properties`, `producer_properties`,
+/// `consumer_properties`, `SNODRA_KAFKA_PROPERTY_<NAME>`) are refused together, naming both.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KafkaConfig {
     /// `host:port` list (`bootstrap.servers`).
     pub bootstrap_servers: String,
-    /// Extra librdkafka properties for every client (security, for example), never one of
-    /// [`FIXED_KEYS`].
+    /// Extra librdkafka properties for every client (the pass-through), never one of
+    /// [`FIXED_KEYS`] nor a key of the shared subset that is set.
     pub properties: HashMap<String, String>,
     /// Extra librdkafka properties for the producer only (a consumer would log them as ignored).
     pub producer_properties: HashMap<String, String>,
     /// Extra librdkafka properties for the consumers only (the subscriptions, the admins and the
     /// browser; the producer would log them as ignored), never one of [`FIXED_KEYS`].
     pub consumer_properties: HashMap<String, String>,
+    /// `security.protocol`: one of [`SECURITY_PROTOCOLS`] (`SNODRA_KAFKA_SECURITY_PROTOCOL`).
+    pub security_protocol: Option<String>,
+    /// `sasl.mechanism`: one of [`SASL_MECHANISMS`] (`SNODRA_KAFKA_SASL_MECHANISM`).
+    pub sasl_mechanism: Option<String>,
+    /// `sasl.username` (`SNODRA_KAFKA_SASL_USERNAME`); needs the password and the mechanism.
+    pub sasl_username: Option<String>,
+    /// `sasl.password` (`SNODRA_KAFKA_SASL_PASSWORD`, or the content of
+    /// `SNODRA_KAFKA_SASL_PASSWORD_FILE`, which wins); needs the user. Never shown.
+    pub sasl_password: Option<String>,
+    /// `ssl.ca.location` (`SNODRA_KAFKA_TLS_CA_FILE`): PEM CA certificates of the brokers.
+    pub tls_ca_file: Option<PathBuf>,
+    /// `ssl.certificate.location` (`SNODRA_KAFKA_TLS_CLIENT_CERT_FILE`); needs the key.
+    pub tls_client_cert_file: Option<PathBuf>,
+    /// `ssl.key.location` (`SNODRA_KAFKA_TLS_CLIENT_KEY_FILE`); needs the certificate.
+    pub tls_client_key_file: Option<PathBuf>,
+    /// The most one call to the brokers waits: an admin call of a reset, a status refresh's
+    /// offsets (`SNODRA_KAFKA_ADMIN_TIMEOUT_MS`, default 10 s, positive).
+    pub admin_timeout: Duration,
+    /// How often a subscription refreshes the committed and end offsets its lag is counted
+    /// against (`SNODRA_KAFKA_STATUS_REFRESH_MS`, default 1 s, positive).
+    pub status_refresh: Duration,
+    /// The most records a subscription's consumer keeps fetched ahead per partition (librdkafka
+    /// `queued.min.messages`, which this sets unless the pass-through does;
+    /// `SNODRA_KAFKA_MAX_POLL_RECORDS`, default 100, at least 1).
+    pub max_poll_records: u32,
     /// The browser's topics (the first is the default) and bounds (the defaults, on
     /// `snodra.events`).
     pub browse: BrowseSettings,
 }
 
 impl KafkaConfig {
-    /// The service's own Kafka at `bootstrap_servers`.
+    /// The service's own Kafka at `bootstrap_servers`, everything else at its default.
     pub fn new(bootstrap_servers: &str) -> KafkaConfig {
         KafkaConfig {
             bootstrap_servers: bootstrap_servers.to_string(),
             properties: HashMap::new(),
             producer_properties: HashMap::new(),
             consumer_properties: HashMap::new(),
+            security_protocol: None,
+            sasl_mechanism: None,
+            sasl_username: None,
+            sasl_password: None,
+            tls_ca_file: None,
+            tls_client_cert_file: None,
+            tls_client_key_file: None,
+            admin_timeout: DEFAULT_ADMIN_TIMEOUT,
+            status_refresh: DEFAULT_STATUS_REFRESH,
+            max_poll_records: DEFAULT_MAX_POLL_RECORDS,
             browse: BrowseSettings::default(),
         }
     }
 
-    /// `SNODRA_KAFKA_BOOTSTRAP` (default `kafka:19092`), and every `SNODRA_KAFKA_PROPERTY_<NAME>`
-    /// as a property for every client (see the crate docs for the names), except the producer's
-    /// own [`PRODUCER_ONLY`] ones, which go to the producer only.
-    pub fn from_env() -> KafkaConfig {
+    /// The shared Kafka variables (`SNODRA_KAFKA_BOOTSTRAP_SERVERS`, default `broker:19092`;
+    /// the security subset; `SNODRA_KAFKA_ADMIN_TIMEOUT_MS`, `SNODRA_KAFKA_STATUS_REFRESH_MS`,
+    /// `SNODRA_KAFKA_MAX_POLL_RECORDS`, the durations also in their unit form), and every
+    /// `SNODRA_KAFKA_PROPERTY_<NAME>` as a property for every client (see the crate docs for the
+    /// names), except the producer's own [`PRODUCER_ONLY`] ones, which go to the producer only.
+    /// A blank variable is unset. `Invalid`, naming the variables, for an old name
+    /// (`SNODRA_KAFKA_BOOTSTRAP`), a duration in both forms, a value that does not parse or is
+    /// outside its list, an incomplete pair, a password file that cannot be read, or a subset
+    /// variable together with a pass-through variable for one of its keys.
+    pub fn from_env() -> Result<KafkaConfig, EventStoreError> {
         KafkaConfig::from_vars(std::env::vars())
     }
 
     /// [`from_env`](Self::from_env) over `vars` (name, value).
-    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> KafkaConfig {
-        let mut bootstrap = None;
-        let mut properties = HashMap::new();
-        let mut producer_properties = HashMap::new();
-        for (name, value) in vars {
-            if name == "SNODRA_KAFKA_BOOTSTRAP" {
-                bootstrap = Some(value);
-            } else if let Some(property) = property_name(&name) {
-                if PRODUCER_ONLY.contains(&property.as_str()) {
-                    producer_properties.insert(property, value);
-                } else {
-                    properties.insert(property, value);
-                }
+    pub fn from_vars(
+        vars: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<KafkaConfig, EventStoreError> {
+        let vars: HashMap<String, String> = vars.into_iter().collect();
+        let lookup = |name: &str| vars.get(name).cloned();
+        let lookup: &dyn Fn(&str) -> Option<String> = &lookup;
+        let invalid = EventStoreError::Invalid;
+        env::refuse_old_names(lookup, &OLD_NAMES).map_err(invalid)?;
+        let value = |name: &str| env::value(lookup, name);
+        let mut config = KafkaConfig::new(
+            &value("SNODRA_KAFKA_BOOTSTRAP_SERVERS")
+                .unwrap_or_else(|| DEFAULT_BOOTSTRAP_SERVERS.to_string()),
+        );
+        // The pass-through, with the variable that set each property.
+        let mut set_by: HashMap<String, String> = HashMap::new();
+        for (name, v) in &vars {
+            let Some(property) = property_name(name) else {
+                continue;
+            };
+            if v.trim().is_empty() {
+                continue;
+            }
+            set_by.insert(property.clone(), name.clone());
+            if PRODUCER_ONLY.contains(&property.as_str()) {
+                config.producer_properties.insert(property, v.clone());
+            } else {
+                config.properties.insert(property, v.clone());
             }
         }
-        KafkaConfig {
-            properties,
-            producer_properties,
-            ..KafkaConfig::new(&bootstrap_or_default(bootstrap))
+        config.security_protocol = value(PROTOCOL_VAR);
+        config.sasl_mechanism = value(MECHANISM_VAR);
+        config.sasl_username = value(USERNAME_VAR);
+        config.sasl_password = match value(PASSWORD_FILE_VAR) {
+            Some(path) => Some(read_secret(&path, PASSWORD_FILE_VAR).map_err(invalid)?),
+            None => lookup(PASSWORD_VAR).filter(|v| !v.trim().is_empty()),
+        };
+        let password_set = value(PASSWORD_VAR).is_some() || value(PASSWORD_FILE_VAR).is_some();
+        config.tls_ca_file = value(CA_VAR).map(PathBuf::from);
+        config.tls_client_cert_file = value(CERT_VAR).map(PathBuf::from);
+        config.tls_client_key_file = value(KEY_VAR).map(PathBuf::from);
+        if let Some(d) =
+            env::read_duration(lookup, "SNODRA_KAFKA_ADMIN_TIMEOUT_MS").map_err(invalid)?
+        {
+            config.admin_timeout = d;
         }
+        if let Some(d) =
+            env::read_duration(lookup, "SNODRA_KAFKA_STATUS_REFRESH_MS").map_err(invalid)?
+        {
+            config.status_refresh = d;
+        }
+        if let Some(n) =
+            env::read_number(lookup, "SNODRA_KAFKA_MAX_POLL_RECORDS").map_err(invalid)?
+        {
+            config.max_poll_records = u32::try_from(n).map_err(|_| {
+                invalid(format!("SNODRA_KAFKA_MAX_POLL_RECORDS is '{n}': too large"))
+            })?;
+        }
+        // The pairs, named by their variables.
+        let user = config.sasl_username.is_some();
+        if user && !password_set {
+            return Err(invalid(format!(
+                "{USERNAME_VAR} is set but neither {PASSWORD_VAR} nor {PASSWORD_FILE_VAR} is: a SASL user needs its password"
+            )));
+        }
+        if !user && password_set {
+            return Err(invalid(format!(
+                "{PASSWORD_VAR} / {PASSWORD_FILE_VAR} is set but {USERNAME_VAR} is not: a SASL password needs its user"
+            )));
+        }
+        // A subset variable and a pass-through variable for one of its keys, even agreeing.
+        let clashes: Vec<String> = config
+            .subset_set()
+            .into_iter()
+            .flat_map(|(setting, keys)| {
+                let set_by = &set_by;
+                keys.iter().filter_map(move |key| {
+                    set_by.get(*key).map(|variable| {
+                        format!(
+                            "{setting} and {variable} are both set: set the client setting once"
+                        )
+                    })
+                })
+            })
+            .collect();
+        if !clashes.is_empty() {
+            return Err(invalid(clashes.join("; ")));
+        }
+        config.check_subset()?;
+        config.check_numbers()?;
+        Ok(config)
     }
 
     /// One more librdkafka property, for every client.
@@ -176,18 +331,188 @@ impl KafkaConfig {
         self
     }
 
-    /// The properties of the producer: every client's, then the producer's own.
+    /// The librdkafka keys the shared subset sets, for every client.
+    fn security(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let mut put = |k: &str, v: String| {
+            out.insert(k.to_string(), v);
+        };
+        if let Some(p) = &self.security_protocol {
+            put("security.protocol", p.trim().to_ascii_uppercase());
+        }
+        if let Some(m) = &self.sasl_mechanism {
+            put("sasl.mechanism", m.trim().to_ascii_uppercase());
+        }
+        if let Some(u) = &self.sasl_username {
+            put("sasl.username", u.clone());
+        }
+        if let Some(p) = &self.sasl_password {
+            put("sasl.password", p.clone());
+        }
+        if let Some(ca) = &self.tls_ca_file {
+            put("ssl.ca.location", ca.display().to_string());
+        }
+        if let Some(c) = &self.tls_client_cert_file {
+            put("ssl.certificate.location", c.display().to_string());
+        }
+        if let Some(k) = &self.tls_client_key_file {
+            put("ssl.key.location", k.display().to_string());
+        }
+        out
+    }
+
+    /// The subset settings that are set, each with the librdkafka keys it stands for.
+    fn subset_set(&self) -> Vec<(&'static str, &'static [&'static str])> {
+        let mut set: Vec<(&'static str, &'static [&'static str])> = Vec::new();
+        if self.security_protocol.is_some() {
+            set.push((PROTOCOL_VAR, &["security.protocol"]));
+        }
+        if self.sasl_mechanism.is_some() {
+            set.push((MECHANISM_VAR, &["sasl.mechanism", "sasl.mechanisms"]));
+        }
+        if self.sasl_username.is_some() || self.sasl_password.is_some() {
+            set.push((USERNAME_VAR, &["sasl.username", "sasl.password"]));
+        }
+        if self.tls_ca_file.is_some() {
+            set.push((CA_VAR, &["ssl.ca.location", "ssl.ca.pem"]));
+        }
+        if self.tls_client_cert_file.is_some() || self.tls_client_key_file.is_some() {
+            set.push((
+                CERT_VAR,
+                &[
+                    "ssl.certificate.location",
+                    "ssl.certificate.pem",
+                    "ssl.key.location",
+                    "ssl.key.pem",
+                ],
+            ));
+        }
+        set
+    }
+
+    /// The timings positive and the poll size at least 1.
+    fn check_numbers(&self) -> Result<(), EventStoreError> {
+        if self.admin_timeout.is_zero() {
+            return Err(EventStoreError::Invalid(
+                "the Kafka admin timeout (SNODRA_KAFKA_ADMIN_TIMEOUT_MS) must be positive".into(),
+            ));
+        }
+        if self.status_refresh.is_zero() {
+            return Err(EventStoreError::Invalid(
+                "the Kafka status refresh (SNODRA_KAFKA_STATUS_REFRESH_MS) must be positive".into(),
+            ));
+        }
+        if self.max_poll_records == 0 {
+            return Err(EventStoreError::Invalid(
+                "the Kafka max poll records (SNODRA_KAFKA_MAX_POLL_RECORDS) must be at least 1"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The subset's values and pairs, and its clash with the pass-through set in code.
+    fn check_subset(&self) -> Result<(), EventStoreError> {
+        let invalid = |m: String| Err(EventStoreError::Invalid(m));
+        if let Some(p) = &self.security_protocol
+            && !SECURITY_PROTOCOLS.contains(&p.trim().to_ascii_uppercase().as_str())
+        {
+            return invalid(format!(
+                "{PROTOCOL_VAR} is '{p}': one of {}",
+                SECURITY_PROTOCOLS.join(", ")
+            ));
+        }
+        if let Some(m) = &self.sasl_mechanism
+            && !SASL_MECHANISMS.contains(&m.trim().to_ascii_uppercase().as_str())
+        {
+            return invalid(format!(
+                "{MECHANISM_VAR} is '{m}': one of {}",
+                SASL_MECHANISMS.join(", ")
+            ));
+        }
+        match (self.sasl_username.is_some(), self.sasl_password.is_some()) {
+            (true, false) => {
+                return invalid(format!(
+                    "{USERNAME_VAR} is set but neither {PASSWORD_VAR} nor {PASSWORD_FILE_VAR} is: a SASL user needs its password"
+                ));
+            }
+            (false, true) => {
+                return invalid(format!(
+                    "{PASSWORD_VAR} / {PASSWORD_FILE_VAR} is set but {USERNAME_VAR} is not: a SASL password needs its user"
+                ));
+            }
+            _ => {}
+        }
+        if self.sasl_username.is_some() && self.sasl_mechanism.is_none() {
+            return invalid(format!(
+                "{USERNAME_VAR} is set but {MECHANISM_VAR} is not: name the mechanism ({})",
+                SASL_MECHANISMS.join(", ")
+            ));
+        }
+        match (
+            self.tls_client_cert_file.is_some(),
+            self.tls_client_key_file.is_some(),
+        ) {
+            (true, false) => {
+                return invalid(format!(
+                    "{CERT_VAR} is set but {KEY_VAR} is not: a client certificate needs its key"
+                ));
+            }
+            (false, true) => {
+                return invalid(format!(
+                    "{KEY_VAR} is set but {CERT_VAR} is not: a client key needs its certificate"
+                ));
+            }
+            _ => {}
+        }
+        let clashes: Vec<String> = self
+            .subset_set()
+            .into_iter()
+            .flat_map(|(setting, keys)| {
+                keys.iter()
+                    .filter(|key| {
+                        [
+                            &self.properties,
+                            &self.producer_properties,
+                            &self.consumer_properties,
+                        ]
+                        .iter()
+                        .any(|p| p.contains_key(**key))
+                    })
+                    .map(move |key| {
+                        format!("{setting} and the property {key} are both set: set the client setting once")
+                    })
+            })
+            .collect();
+        if !clashes.is_empty() {
+            return invalid(clashes.join("; "));
+        }
+        Ok(())
+    }
+
+    /// The properties of the producer: the subset's, every client's, then the producer's own.
     pub(crate) fn producer(&self) -> HashMap<String, String> {
-        let mut all = self.properties.clone();
+        let mut all = self.security();
+        all.extend(self.properties.clone());
         all.extend(self.producer_properties.clone());
         all
     }
 
-    /// The properties of a consumer: every client's, then the consumers' own.
+    /// The properties of a consumer: the subset's, every client's, then the consumers' own.
     pub(crate) fn consumer(&self) -> HashMap<String, String> {
-        let mut all = self.properties.clone();
+        let mut all = self.security();
+        all.extend(self.properties.clone());
         all.extend(self.consumer_properties.clone());
         all
+    }
+
+    /// The timings and the poll size of the subscriptions and the admins.
+    pub(crate) fn timings(&self) -> Timings {
+        Timings {
+            admin_timeout: self.admin_timeout,
+            status_refresh: self.status_refresh,
+            max_poll_records: self.max_poll_records,
+        }
     }
 
     fn validate(&self) -> Result<(), EventStoreError> {
@@ -196,6 +521,8 @@ impl KafkaConfig {
                 "the Kafka bootstrap servers are empty".into(),
             ));
         }
+        self.check_numbers()?;
+        self.check_subset()?;
         external::reject_fixed_keys("the Kafka properties", &self.consumer())
             .and_then(|()| {
                 external::reject_fixed_keys("the Kafka producer properties", &self.producer())
@@ -207,6 +534,36 @@ impl KafkaConfig {
     }
 }
 
+/// What a subscription and an admin need of the configuration besides the properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Timings {
+    pub admin_timeout: Duration,
+    pub status_refresh: Duration,
+    pub max_poll_records: u32,
+}
+
+impl Default for Timings {
+    fn default() -> Timings {
+        Timings {
+            admin_timeout: DEFAULT_ADMIN_TIMEOUT,
+            status_refresh: DEFAULT_STATUS_REFRESH,
+            max_poll_records: DEFAULT_MAX_POLL_RECORDS,
+        }
+    }
+}
+
+/// The content of the file `path` (`name` set it), trimmed; a file that cannot be read or is empty
+/// names the variable and the path, never the content.
+fn read_secret(path: &str, name: &str) -> Result<String, String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("{name} {path} cannot be read: {}", e.kind()))?;
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(format!("{name} {path} is empty"));
+    }
+    Ok(content.to_string())
+}
+
 impl std::fmt::Debug for KafkaConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KafkaConfig")
@@ -214,6 +571,19 @@ impl std::fmt::Debug for KafkaConfig {
             .field("properties", &names(&self.properties))
             .field("producer_properties", &names(&self.producer_properties))
             .field("consumer_properties", &names(&self.consumer_properties))
+            .field("security_protocol", &self.security_protocol)
+            .field("sasl_mechanism", &self.sasl_mechanism)
+            .field("sasl_username", &self.sasl_username)
+            .field(
+                "sasl_password",
+                &self.sasl_password.as_ref().map(|_| "<hidden>"),
+            )
+            .field("tls_ca_file", &self.tls_ca_file)
+            .field("tls_client_cert_file", &self.tls_client_cert_file)
+            .field("tls_client_key_file", &self.tls_client_key_file)
+            .field("admin_timeout", &self.admin_timeout)
+            .field("status_refresh", &self.status_refresh)
+            .field("max_poll_records", &self.max_poll_records)
             .field("browse", &self.browse)
             .finish()
     }
@@ -340,6 +710,7 @@ impl EventStore for KafkaEventStore {
                 &spec.source,
                 &self.config.consumer(),
                 true,
+                self.config.timings(),
             )?;
             Ok(Box::new(subscription) as Box<dyn Subscription>)
         })
@@ -354,6 +725,7 @@ impl EventStore for KafkaEventStore {
             &spec.name,
             &spec.source,
             &self.config.consumer(),
+            self.config.admin_timeout,
         )?))
     }
 
@@ -366,13 +738,6 @@ impl EventStore for KafkaEventStore {
     fn browser(&self) -> Option<Arc<dyn EventBrowser>> {
         Some(Arc::clone(&self.browser) as Arc<dyn EventBrowser>)
     }
-}
-
-/// The configured bootstrap servers, `kafka:19092` when none (or a blank one) is set.
-fn bootstrap_or_default(configured: Option<String>) -> String {
-    configured
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "kafka:19092".to_string())
 }
 
 fn compare(a: &str, b: &str) -> Ordering {
@@ -419,7 +784,7 @@ mod tests {
             Some("log_level")
         );
         assert_eq!(property_name("SNODRA_KAFKA_PROPERTY_"), None);
-        assert_eq!(property_name("SNODRA_KAFKA_BOOTSTRAP"), None);
+        assert_eq!(property_name("SNODRA_KAFKA_BOOTSTRAP_SERVERS"), None);
         let vars = |pairs: &[(&str, &str)]| {
             pairs
                 .iter()
@@ -427,21 +792,19 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let config = KafkaConfig::from_vars(vars(&[
-            ("SNODRA_KAFKA_BOOTSTRAP", "k1:9092"),
+            ("SNODRA_KAFKA_BOOTSTRAP_SERVERS", "k1:9092"),
             ("SNODRA_KAFKA_PROPERTY_SASL_USERNAME", "svc"),
             ("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD", "s3cr3t-value"),
             ("PATH", "/bin"),
-        ]));
+        ]))
+        .unwrap();
         assert_eq!(config.bootstrap_servers, "k1:9092");
         assert_eq!(config.properties["sasl.username"], "svc");
         assert_eq!(config.properties["sasl.password"], "s3cr3t-value");
         assert_eq!(config.properties.len(), 2);
-        assert_eq!(
-            KafkaConfig::from_vars(vec![]).bootstrap_servers,
-            "kafka:19092"
-        );
         // A fixed key from the environment is refused when the store opens.
-        let fixed = KafkaConfig::from_vars(vars(&[("SNODRA_KAFKA_PROPERTY_GROUP_ID", "x")]));
+        let fixed =
+            KafkaConfig::from_vars(vars(&[("SNODRA_KAFKA_PROPERTY_GROUP_ID", "x")])).unwrap();
         assert!(matches!(
             KafkaEventStore::new(fixed).err(),
             Some(EventStoreError::Invalid(m)) if m.contains("group.id")
@@ -461,7 +824,8 @@ mod tests {
                 "SNODRA_KAFKA_PROPERTY_SASL_USERNAME".to_string(),
                 "svc".to_string(),
             ),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(config.producer()["partitioner"], "fnv1a");
         assert!(!config.consumer().contains_key("partitioner"));
         assert!(!config.properties.contains_key("partitioner"));
@@ -582,10 +946,252 @@ mod tests {
         );
     }
 
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn refusal(pairs: &[(&str, &str)]) -> String {
+        match KafkaConfig::from_vars(env(pairs)) {
+            Err(EventStoreError::Invalid(m)) => m,
+            other => panic!("{pairs:?}: {other:?}"),
+        }
+    }
+
     #[test]
-    fn the_bootstrap_servers_default_when_none_is_configured() {
-        assert_eq!(bootstrap_or_default(None), "kafka:19092");
-        assert_eq!(bootstrap_or_default(Some("  ".into())), "kafka:19092");
-        assert_eq!(bootstrap_or_default(Some("k:9".into())), "k:9");
+    fn the_shared_bootstrap_name_its_default_and_the_old_name() {
+        assert_eq!(
+            KafkaConfig::from_vars(env(&[])).unwrap().bootstrap_servers,
+            "broker:19092"
+        );
+        assert_eq!(KafkaConfig::new("k:9").bootstrap_servers, "k:9");
+        assert_eq!(
+            KafkaConfig::from_vars(env(&[("SNODRA_KAFKA_BOOTSTRAP_SERVERS", " k1:9092 ")]))
+                .unwrap()
+                .bootstrap_servers,
+            "k1:9092"
+        );
+        // Blank is unset.
+        assert_eq!(
+            KafkaConfig::from_vars(env(&[("SNODRA_KAFKA_BOOTSTRAP_SERVERS", " ")]))
+                .unwrap()
+                .bootstrap_servers,
+            "broker:19092"
+        );
+        for pairs in [
+            vec![("SNODRA_KAFKA_BOOTSTRAP", "k1:9092")],
+            vec![
+                ("SNODRA_KAFKA_BOOTSTRAP", "k1:9092"),
+                ("SNODRA_KAFKA_BOOTSTRAP_SERVERS", "k1:9092"),
+            ],
+        ] {
+            let m = refusal(&pairs);
+            assert!(
+                m.contains(
+                    "SNODRA_KAFKA_BOOTSTRAP is no longer read, use SNODRA_KAFKA_BOOTSTRAP_SERVERS"
+                ),
+                "{m}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_timings_and_the_poll_size_have_their_shared_names_and_defaults() {
+        let c = KafkaConfig::from_vars(env(&[])).unwrap();
+        assert_eq!(c.admin_timeout, Duration::from_secs(10));
+        assert_eq!(c.status_refresh, Duration::from_secs(1));
+        assert_eq!(c.max_poll_records, 100);
+        let c = KafkaConfig::from_vars(env(&[
+            ("SNODRA_KAFKA_ADMIN_TIMEOUT_MS", "2500"),
+            ("SNODRA_KAFKA_STATUS_REFRESH", "3s"),
+            ("SNODRA_KAFKA_MAX_POLL_RECORDS", "7"),
+        ]))
+        .unwrap();
+        assert_eq!(c.admin_timeout, Duration::from_millis(2500));
+        assert_eq!(c.status_refresh, Duration::from_secs(3));
+        assert_eq!(c.max_poll_records, 7);
+        // Review Focus 2: both forms, even agreeing.
+        let m = refusal(&[
+            ("SNODRA_KAFKA_STATUS_REFRESH_MS", "1000"),
+            ("SNODRA_KAFKA_STATUS_REFRESH", "1s"),
+        ]);
+        assert!(
+            m.contains(
+                "SNODRA_KAFKA_STATUS_REFRESH_MS and SNODRA_KAFKA_STATUS_REFRESH are both set"
+            ),
+            "{m}"
+        );
+        for (name, value) in [
+            ("SNODRA_KAFKA_ADMIN_TIMEOUT_MS", "0"),
+            ("SNODRA_KAFKA_STATUS_REFRESH_MS", "0"),
+            ("SNODRA_KAFKA_MAX_POLL_RECORDS", "0"),
+            ("SNODRA_KAFKA_MAX_POLL_RECORDS", "many"),
+            ("SNODRA_KAFKA_ADMIN_TIMEOUT", "1.5s"),
+        ] {
+            let m = refusal(&[(name, value)]);
+            assert!(m.contains(name), "{name}={value}: {m}");
+        }
+    }
+
+    #[test]
+    fn the_security_subset_maps_onto_librdkafka() {
+        let dir = std::env::temp_dir().join(format!("snodra-kafka-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let password = dir.join("password");
+        std::fs::write(&password, "from-the-file\n").unwrap();
+        let c = KafkaConfig::from_vars(env(&[
+            ("SNODRA_KAFKA_SECURITY_PROTOCOL", "sasl_plaintext"),
+            ("SNODRA_KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
+            ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+            ("SNODRA_KAFKA_SASL_PASSWORD", "inline"),
+            (
+                "SNODRA_KAFKA_SASL_PASSWORD_FILE",
+                password.to_str().unwrap(),
+            ),
+            ("SNODRA_KAFKA_TLS_CA_FILE", "/etc/kafka/ca.pem"),
+            ("SNODRA_KAFKA_TLS_CLIENT_CERT_FILE", "/etc/kafka/client.pem"),
+            ("SNODRA_KAFKA_TLS_CLIENT_KEY_FILE", "/etc/kafka/client.key"),
+        ]))
+        .unwrap();
+        for client in [c.producer(), c.consumer()] {
+            assert_eq!(client["security.protocol"], "SASL_PLAINTEXT");
+            assert_eq!(client["sasl.mechanism"], "SCRAM-SHA-512");
+            assert_eq!(client["sasl.username"], "svc");
+            assert_eq!(client["sasl.password"], "from-the-file", "the file wins");
+            assert_eq!(client["ssl.ca.location"], "/etc/kafka/ca.pem");
+            assert_eq!(client["ssl.certificate.location"], "/etc/kafka/client.pem");
+            assert_eq!(client["ssl.key.location"], "/etc/kafka/client.key");
+        }
+        let shown = format!("{c:?}");
+        assert!(
+            !shown.contains("inline") && !shown.contains("from-the-file"),
+            "{shown}"
+        );
+        // Unset, nothing: the client's own default.
+        let plain = KafkaConfig::from_vars(env(&[])).unwrap();
+        assert!(!plain.consumer().contains_key("security.protocol"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_subset_value_outside_its_list_or_an_incomplete_pair_is_refused() {
+        let m = refusal(&[("SNODRA_KAFKA_SECURITY_PROTOCOL", "TLS")]);
+        assert!(
+            m.contains("SNODRA_KAFKA_SECURITY_PROTOCOL") && m.contains("SASL_SSL"),
+            "{m}"
+        );
+        let m = refusal(&[("SNODRA_KAFKA_SASL_MECHANISM", "GSSAPI")]);
+        assert!(m.contains("SNODRA_KAFKA_SASL_MECHANISM"), "{m}");
+        for (pairs, set, needs) in [
+            (
+                vec![
+                    ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+                    ("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN"),
+                ],
+                "SNODRA_KAFKA_SASL_USERNAME",
+                "SNODRA_KAFKA_SASL_PASSWORD",
+            ),
+            (
+                vec![("SNODRA_KAFKA_SASL_PASSWORD", "x")],
+                "SNODRA_KAFKA_SASL_PASSWORD",
+                "SNODRA_KAFKA_SASL_USERNAME",
+            ),
+            (
+                vec![
+                    ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+                    ("SNODRA_KAFKA_SASL_PASSWORD", "x"),
+                ],
+                "SNODRA_KAFKA_SASL_USERNAME",
+                "SNODRA_KAFKA_SASL_MECHANISM",
+            ),
+            (
+                vec![("SNODRA_KAFKA_TLS_CLIENT_CERT_FILE", "/c.pem")],
+                "SNODRA_KAFKA_TLS_CLIENT_CERT_FILE",
+                "SNODRA_KAFKA_TLS_CLIENT_KEY_FILE",
+            ),
+            (
+                vec![("SNODRA_KAFKA_TLS_CLIENT_KEY_FILE", "/c.key")],
+                "SNODRA_KAFKA_TLS_CLIENT_KEY_FILE",
+                "SNODRA_KAFKA_TLS_CLIENT_CERT_FILE",
+            ),
+        ] {
+            let m = refusal(&pairs);
+            assert!(m.contains(set) && m.contains(needs), "{pairs:?}: {m}");
+        }
+        // A mechanism alone, or a CA file alone, is complete.
+        assert!(KafkaConfig::from_vars(env(&[("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN")])).is_ok());
+        assert!(KafkaConfig::from_vars(env(&[("SNODRA_KAFKA_TLS_CA_FILE", "/ca.pem")])).is_ok());
+        // A password file that cannot be read names the variable, never a value.
+        let m = refusal(&[
+            ("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN"),
+            ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+            (
+                "SNODRA_KAFKA_SASL_PASSWORD_FILE",
+                "/no/such/snodra/password",
+            ),
+        ]);
+        assert!(m.contains("SNODRA_KAFKA_SASL_PASSWORD_FILE"), "{m}");
+    }
+
+    #[test]
+    fn a_subset_setting_and_the_same_client_key_in_the_pass_through_are_refused_naming_both() {
+        for (subset, key, property) in [
+            (
+                ("SNODRA_KAFKA_SECURITY_PROTOCOL", "SSL"),
+                "security.protocol",
+                "SNODRA_KAFKA_PROPERTY_SECURITY_PROTOCOL",
+            ),
+            (
+                ("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN"),
+                "sasl.mechanisms",
+                "SNODRA_KAFKA_PROPERTY_SASL_MECHANISMS",
+            ),
+            (
+                ("SNODRA_KAFKA_TLS_CA_FILE", "/ca.pem"),
+                "ssl.ca.pem",
+                "SNODRA_KAFKA_PROPERTY_SSL_CA_PEM",
+            ),
+        ] {
+            // Even when they agree.
+            let m = refusal(&[subset, (property, subset.1)]);
+            assert!(m.contains(subset.0) && m.contains(property), "{m}");
+            // The same key set in code.
+            let mut c = KafkaConfig::from_vars(env(&[subset])).unwrap();
+            c = c.consumer_property(key, "x");
+            let m = match c.validate() {
+                Err(EventStoreError::Invalid(m)) => m,
+                other => panic!("{other:?}"),
+            };
+            assert!(m.contains(subset.0) && m.contains(key), "{m}");
+        }
+        let m = refusal(&[
+            ("SNODRA_KAFKA_SASL_MECHANISM", "PLAIN"),
+            ("SNODRA_KAFKA_SASL_USERNAME", "svc"),
+            ("SNODRA_KAFKA_SASL_PASSWORD", "x"),
+            ("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD", "x"),
+        ]);
+        assert!(
+            m.contains("SNODRA_KAFKA_SASL_USERNAME")
+                && m.contains("SNODRA_KAFKA_PROPERTY_SASL_PASSWORD"),
+            "{m}"
+        );
+    }
+
+    /// Review Focus 3 on the add-on: a blank variable is unset.
+    #[test]
+    fn a_blank_kafka_variable_is_unset() {
+        let c = KafkaConfig::from_vars(env(&[
+            ("SNODRA_KAFKA_SECURITY_PROTOCOL", ""),
+            ("SNODRA_KAFKA_SASL_USERNAME", " "),
+            ("SNODRA_KAFKA_PROPERTY_LINGER_MS", " "),
+            ("SNODRA_KAFKA_MAX_POLL_RECORDS", ""),
+        ]))
+        .unwrap();
+        assert_eq!(c.security_protocol, None);
+        assert_eq!(c.sasl_username, None);
+        assert!(c.properties.is_empty());
+        assert_eq!(c.max_poll_records, 100);
     }
 }
