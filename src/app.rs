@@ -6,12 +6,12 @@
 //!     .event_store(Arc::new(events));                 // an event-store add-on (events, sagas)
 //! let events = builder.events();                      // clone into handlers that publish
 //! let app = builder
-//!     .command::<Shout, _, _>(move |cmd, ctx| { let events = events.clone(); async move { ... } })
-//!     .query::<Reverse, _, _>(|q, ctx| async move { ... })
-//!     .shared_query::<Search, _, _>(|q, ctx| async move { ... }) // many services may own it
-//!     .streaming_query::<Export, _, _, _>(|q, ctx| async move { Ok(rows(q)) }) // a stream of items
-//!     .subscription_query::<Prices, _, _>(|q, ctx| async move { Ok(latest(q)) }) // initial result; updates via `emitter`
-//!     .event::<GreetingDelivered, _, _>(|e, ctx| async move { ... })
+//!     .command_handler::<Shout, _, _>(move |cmd, ctx| { let events = events.clone(); async move { ... } })
+//!     .query_handler::<Reverse, _, _>(|q, ctx| async move { ... })
+//!     .shared_query_handler::<Search, _, _>(|q, ctx| async move { ... }) // many services may own it
+//!     .streaming_query_handler::<Export, _, _, _>(|q, ctx| async move { Ok(rows(q)) }) // a stream of items
+//!     .subscription_query_handler::<Prices, _, _>(|q, ctx| async move { Ok(latest(q)) }) // initial result; updates via `emitter`
+//!     .event_handler::<GreetingDelivered, _, _>(|e, ctx| async move { ... })
 //!     .start()
 //!     .await?;
 //! app.await_hub(Duration::from_secs(30)).await;
@@ -709,7 +709,7 @@ impl SnodraMessagingBuilder {
     /// lease instead of reporting an unknown outcome. See [`crate::external::calls`].
     ///
     /// ```ignore
-    /// builder.idempotent_command::<PrintBanner, _, _>(IdempotencyKey::default(), false, |c, ctx| async move {
+    /// builder.idempotent_command_handler::<PrintBanner, _, _>(IdempotencyKey::default(), false, |c, ctx| async move {
     ///     printer.print(&c.text, &ctx.headers["idempotency-key"]).await
     /// })
     /// ```

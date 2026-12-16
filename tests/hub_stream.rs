@@ -1102,9 +1102,8 @@ async fn a_stream_yields_the_handlers_items_in_order_then_ends() {
     c.shutdown().await;
 }
 
-/// `QueryBus::stream` borrows the sender, so its stream cannot leave the scope that holds the
-/// `&Sender` (an HTTP streaming body, a spawned task). `stream_owned` shares the `Arc<Sender>`
-/// instead: a `'static` stream with the same behaviour.
+/// `QueryBus::stream` is `'static`: its stream leaves the scope that opened it (an HTTP
+/// streaming body, a spawned task) with the same behaviour.
 #[tokio::test]
 async fn an_owned_stream_moves_into_a_spawned_task_and_yields_every_item() {
     let hub = FakeHub::start().await;
