@@ -8,8 +8,10 @@
 //! - **Acknowledgement** commits the offset after the record (asynchronously, as the consumer
 //!   always did), and [`close`](Subscription::close) commits them all (synchronously, on a
 //!   blocking thread) before leaving the group.
-//! - **Redelivery** seeks the partition back; records fetched before the seek that still arrive
-//!   are dropped (and the partition sought back again) until the sought record comes.
+//! - **Redelivery** seeks the partition back, never forward (a position ahead of the next one is
+//!   invalid); records fetched before the seek that still arrive are dropped (and the partition
+//!   sought back again) until the sought record comes. An ack or a redelivery at or past the
+//!   partition's head (as last read) is invalid.
 //! - **Pause** pauses the assigned partitions and every partition assigned later; a record
 //!   fetched before the pause is not handed out, its partition is sought back to it.
 //! - **Status** is read by a task of the subscription itself every status refresh
@@ -258,6 +260,26 @@ enum Received {
 }
 
 impl KafkaSubscription {
+    /// Refuses an `offset` of `partition` at or past its head: the high watermark last read,
+    /// raised to the next position this subscription delivers (the refresh may lag). Nothing is
+    /// refused while the head is unknown, nor for a partition this instance no longer holds.
+    fn below_head(&self, partition: i32, offset: i64) -> Result<(), EventStoreError> {
+        let Some(high) = lock(&self.shared.broker)
+            .get(&partition)
+            .and_then(|b| b.high)
+        else {
+            return Ok(());
+        };
+        let next = lock(&self.shared.positions).get(&partition).copied();
+        let head = next.map_or(high, |n| high.max(n));
+        if offset >= head {
+            return Err(EventStoreError::Invalid(format!(
+                "position {offset} is at or past the head {head} of partition {partition}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Joins `group` reading `topic`; must run inside a tokio runtime (it starts the status
     /// refresher). `own_topic`: a topic of the store itself, created by its first record when
     /// missing; a partner's topic (`false`) is never created.
@@ -404,14 +426,12 @@ fn delivery(msg: &OwnedMessage) -> Delivery {
     }
 }
 
-/// `segment` and `position` as a partition and an offset.
+/// `segment` and `position` as a partition and an offset (a canonical decimal position).
 fn parse(segment: &str, position: &str) -> Result<(i32, i64), EventStoreError> {
-    let partition = segment
-        .parse()
-        .map_err(|_| EventStoreError::Invalid(format!("segment {segment} is not a partition")))?;
-    let offset = position
-        .parse()
-        .map_err(|_| EventStoreError::Invalid(format!("position {position} is not an offset")))?;
+    let partition = segment.parse().map_err(|_| {
+        EventStoreError::Invalid(format!("segment \"{segment}\" is not a partition"))
+    })?;
+    let offset = snodra_messaging::event_store::offset_position(position)?;
     Ok((partition, offset))
 }
 
@@ -491,6 +511,7 @@ impl Subscription for KafkaSubscription {
 
     fn ack(&mut self, segment: &str, position: &str) -> Result<(), EventStoreError> {
         let (partition, offset) = parse(segment, position)?;
+        self.below_head(partition, offset)?;
         if !lock(&self.shared.assigned).contains(&partition) {
             // Revoked meanwhile: the record comes again to whoever has the partition now.
             return Ok(());
@@ -511,8 +532,25 @@ impl Subscription for KafkaSubscription {
             .map_err(failed)
     }
 
+    /// Moves the partition back to `position`: the next position itself changes nothing, one
+    /// ahead of it is invalid (a seek forward would skip the records in between), and so is one at
+    /// or past the head. A partition this instance no longer holds changes nothing.
     fn redeliver(&mut self, segment: &str, position: &str) -> Result<(), EventStoreError> {
         let (partition, offset) = parse(segment, position)?;
+        self.below_head(partition, offset)?;
+        if !lock(&self.shared.assigned).contains(&partition) {
+            return Ok(());
+        }
+        if let Some(next) = lock(&self.shared.positions).get(&partition).copied() {
+            if offset == next {
+                return Ok(());
+            }
+            if offset > next {
+                return Err(EventStoreError::Invalid(format!(
+                    "position {offset} is ahead of the next position {next} of partition {partition}: a redelivery only moves back"
+                )));
+            }
+        }
         if self
             .stash
             .as_ref()
@@ -729,6 +767,79 @@ mod tests {
             );
         }
         Box::new(sub).close().await;
+    }
+
+    /// A subscription holding partition 0 with `next` the next offset it delivers and `high`
+    /// the high watermark last read.
+    async fn holding(next: i64, high: Option<i64>) -> KafkaSubscription {
+        let sub = KafkaSubscription::join(
+            "127.0.0.1:1",
+            "g",
+            "t",
+            &HashMap::new(),
+            true,
+            Timings::default(),
+        )
+        .unwrap();
+        lock(&sub.shared.assigned).insert(0);
+        lock(&sub.shared.positions).insert(0, next);
+        lock(&sub.shared.broker).insert(
+            0,
+            BrokerOffsets {
+                committed: None,
+                high,
+            },
+        );
+        sub
+    }
+
+    /// B7: a redelivery only moves back; one ahead of the next position is invalid and seeks
+    /// nothing. B6: an ack or a redelivery at or past the head is invalid. B15: a position with a
+    /// sign or a leading zero is invalid.
+    #[tokio::test]
+    async fn a_redelivery_ahead_or_a_position_past_the_head_is_refused() {
+        let mut sub = holding(5, Some(10)).await;
+        let ahead = sub.redeliver("0", "7");
+        assert!(
+            matches!(&ahead, Err(EventStoreError::Invalid(m)) if m.contains("only moves back")),
+            "{ahead:?}"
+        );
+        assert_eq!(lock(&sub.shared.positions)[&0], 5, "nothing moved");
+        sub.redeliver("0", "5")
+            .expect("the next position changes nothing");
+        assert_eq!(lock(&sub.shared.positions)[&0], 5);
+        sub.redeliver("0", "3").expect("back");
+        assert_eq!(lock(&sub.shared.positions)[&0], 3);
+        for position in ["10", "11"] {
+            let past = sub.ack("0", position);
+            assert!(
+                matches!(&past, Err(EventStoreError::Invalid(m)) if m.contains("at or past the head")),
+                "ack {position}: {past:?}"
+            );
+            assert!(matches!(
+                sub.redeliver("0", position),
+                Err(EventStoreError::Invalid(_))
+            ));
+        }
+        for position in ["007", "+5", "-1", "", "00"] {
+            assert!(
+                matches!(sub.ack("0", position), Err(EventStoreError::Invalid(_))),
+                "{position}"
+            );
+            assert!(
+                matches!(
+                    sub.redeliver("0", position),
+                    Err(EventStoreError::Invalid(_))
+                ),
+                "{position}"
+            );
+        }
+        // An unknown head refuses nothing (as the Kotlin add-on).
+        let mut fresh = holding(4, None).await;
+        fresh.ack("0", "3").expect("below the next position");
+        fresh.ack("0", "9").expect("no head known yet");
+        Box::new(sub).close().await;
+        Box::new(fresh).close().await;
     }
 
     #[test]

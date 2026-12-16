@@ -10,7 +10,9 @@ use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use snodra_messaging::event_store::browse::BrowseSettings;
 use snodra_messaging::event_store::conformance::run_event_store_conformance;
-use snodra_messaging::event_store::{Capability, EventStore, dead_letter_source};
+use snodra_messaging::event_store::{
+    Capability, EventStore, EventStoreError, ResetTarget, SubscriptionSpec, dead_letter_source,
+};
 use snodra_messaging::store::MessageStore;
 use snodra_messaging_kafka::{KafkaConfig, KafkaEventStore};
 use snodra_messaging_mongo::{MongoIndexSettings, MongoStore};
@@ -79,4 +81,22 @@ async fn kafka_event_store_passes_conformance() {
     };
     assert_eq!(make().capabilities(), Capability::ALL);
     run_event_store_conformance(source, make, messages).await;
+
+    // B15: a reset target with a sign or a leading zero is invalid, never read as a number.
+    let admin = make()
+        .admin(&SubscriptionSpec {
+            name: "canonical".into(),
+            source: source.into(),
+        })
+        .expect("admin");
+    for position in ["007", "+0", "-1", "", "00"] {
+        let target = ResetTarget::Positions(vec![("0".into(), position.into())]);
+        let planned = tokio::task::block_in_place(|| admin.plan(&target));
+        assert!(
+            matches!(planned, Err(EventStoreError::Invalid(_))),
+            "{position}: {planned:?}"
+        );
+    }
+    let zero = ResetTarget::Positions(vec![("0".into(), "0".into())]);
+    assert!(tokio::task::block_in_place(|| admin.plan(&zero)).is_ok());
 }

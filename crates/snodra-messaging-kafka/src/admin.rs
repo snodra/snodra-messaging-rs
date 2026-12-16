@@ -134,11 +134,7 @@ impl KafkaAdmin {
                     let Ok(p) = segment.parse::<i32>() else {
                         return invalid(format!("topic {} has no partition {segment}", self.topic));
                     };
-                    let Ok(offset) = position.parse::<i64>() else {
-                        return invalid(format!(
-                            "position {position} of partition {p} is not an offset"
-                        ));
-                    };
+                    let offset = snodra_messaging::event_store::offset_position(position)?;
                     if !partitions.contains(&p) {
                         return invalid(format!("topic {} has no partition {p}", self.topic));
                     }
@@ -203,10 +199,7 @@ impl SubscriptionAdmin for KafkaAdmin {
                 .segment
                 .parse()
                 .map_err(|_| invalid(format!("segment {} is not a partition", r.segment)))?;
-            let offset: i64 = r
-                .from
-                .parse()
-                .map_err(|_| invalid(format!("position {} is not an offset", r.from)))?;
+            let offset = snodra_messaging::event_store::offset_position(&r.from)?;
             if offset < 0 {
                 return Err(invalid(format!(
                     "offset {offset} of partition {partition} is negative"
