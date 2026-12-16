@@ -272,6 +272,8 @@ pub struct HubPool {
     off: AtomicBool,
     started: AtomicBool,
     cancel: CancellationToken,
+    /// Cancelled when the shutdown begins ([`HubPool::begin_shutdown`]): no call is sent after.
+    shutdown_began: CancellationToken,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -363,6 +365,7 @@ impl HubPool {
             off: AtomicBool::new(false),
             started: AtomicBool::new(false),
             cancel: CancellationToken::new(),
+            shutdown_began: CancellationToken::new(),
             tasks: Mutex::new(vec![]),
         }
     }
@@ -430,6 +433,12 @@ impl HubPool {
     /// The `RegisterAck` of every live hub (a request goes to one of them).
     pub(crate) fn live_acks(&self) -> Vec<RegisterAck> {
         self.live().into_iter().map(|l| l.ack).collect()
+    }
+
+    /// What a call made once the shutdown began fails with: never sent.
+    #[doc(hidden)]
+    pub fn shutting_down_text(type_name: &str) -> String {
+        format!("'{type_name}' not sent: the app is shutting down")
     }
 
     /// What a send fails with when no hub took it.
@@ -720,13 +729,14 @@ impl HubPool {
     /// write.
     pub(crate) async fn send_where<T>(
         &self,
+        type_name: &str,
         routing_key: &str,
         deadline: tokio::time::Instant,
         wait: Duration,
         build: impl FnMut(StreamId, &RegisterAck) -> Result<(ClientMessage, T), MessagingError>,
     ) -> Result<(StreamId, T), MessagingError> {
         match self
-            .send_excluding(routing_key, &[], deadline, wait, build)
+            .send_excluding(type_name, routing_key, &[], deadline, wait, build)
             .await?
         {
             Some((stream, extra, _)) => Ok((stream, extra)),
@@ -741,6 +751,7 @@ impl HubPool {
     /// declines are the answer, nothing is waited for.
     pub(crate) async fn send_excluding<T>(
         &self,
+        type_name: &str,
         routing_key: &str,
         tried: &[String],
         deadline: tokio::time::Instant,
@@ -752,6 +763,9 @@ impl HubPool {
         // stream is tried again.
         let mut refused: Vec<(String, Option<StreamId>)> = Vec::new();
         loop {
+            if self.shutdown_began.is_cancelled() {
+                return Err(shutting_down(type_name));
+            }
             if self.off.load(Ordering::SeqCst) {
                 return Err(self.unavailable());
             }
@@ -804,6 +818,7 @@ impl HubPool {
                 _ = changes.changed() => {}
                 _ = tokio::time::sleep(Duration::from_millis(10)), if self.external => {}
                 _ = tokio::time::sleep_until(deadline) => {}
+                _ = self.shutdown_began.cancelled() => return Err(shutting_down(type_name)),
                 _ = self.cancel.cancelled() => return Err(self.unavailable()),
             }
         }
@@ -846,6 +861,7 @@ impl HubPool {
     /// every hub's ack. True when every connected hub acked in time; nothing to do (and true)
     /// when the pool is turned off.
     pub async fn deregister(&self, within: Duration) -> bool {
+        self.begin_shutdown();
         if self.off.load(Ordering::SeqCst) {
             return true;
         }
@@ -863,8 +879,16 @@ impl HubPool {
         .all(|acked| acked)
     }
 
+    /// From now on a call is never sent: it fails at once (and one still waiting for a hub fails
+    /// now) with `HubUnavailable` `'<type>' not sent: the app is shutting down`. The first step of
+    /// the shutdown; [`deregister`](Self::deregister) and [`shutdown`](Self::shutdown) call it.
+    pub fn begin_shutdown(&self) {
+        self.shutdown_began.cancel();
+    }
+
     /// Stops the background tasks and closes every stream (each hub drops this instance at once).
     pub async fn shutdown(&self) {
+        self.begin_shutdown();
         self.cancel.cancel();
         let tasks: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
         for t in tasks {
@@ -1640,6 +1664,11 @@ pub(crate) fn weak_probe<S: Send + Sync + 'static>(
             .upgrade()
             .is_some_and(|s| pending_on(&s, stream, consumers))
     })
+}
+
+/// The never-sent error of a call of `type_name` once the shutdown began.
+fn shutting_down(type_name: &str) -> MessagingError {
+    MessagingError::HubUnavailable(HubPool::shutting_down_text(type_name))
 }
 
 #[cfg(test)]

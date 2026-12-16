@@ -1784,7 +1784,7 @@ impl Sender {
         let (deadline, wait) = call_deadline(started, chosen);
         let sent = self
             .hubs
-            .send_where("", deadline, wait, |stream, ack| {
+            .send_where(call.type_name, "", deadline, wait, |stream, ack| {
                 let (timeout_ms, guard) = request_timing(ack, call.type_name, chosen);
                 let (tx, rx) = mpsc::unbounded_channel();
                 events = Some(rx);
@@ -1910,7 +1910,7 @@ impl Sender {
         let (deadline, wait) = call_deadline(started, chosen);
         let sent = self
             .hubs
-            .send_where("", deadline, wait, |stream, ack| {
+            .send_where(call.type_name, "", deadline, wait, |stream, ack| {
                 let (timeout_ms, guard) = request_timing(ack, call.type_name, chosen);
                 let (tx, rx) = mpsc::unbounded_channel();
                 events = Some(rx);
@@ -2025,6 +2025,7 @@ impl Sender {
             let sent = self
                 .hubs
                 .send_excluding(
+                    type_name,
                     call.routing_key,
                     &declined,
                     deadline,

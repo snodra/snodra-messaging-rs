@@ -96,3 +96,62 @@ async fn subscriptions_end_before_the_handler_drain_which_lasts_at_most_five_sec
         "the shutdown took {took:?}: the drain is 5 s"
     );
 }
+
+#[derive(Serialize, Deserialize, MessageSchema)]
+struct Elsewhere {}
+message_type!(Elsewhere, "shutdown.Elsewhere");
+impl Query for Elsewhere {
+    type Reply = ();
+}
+
+/// A call made once the shutdown began fails before anything is sent, as never sent, with the
+/// shared text; so does a call still waiting for a hub when it begins.
+#[tokio::test]
+async fn a_call_after_the_shutdown_began_is_never_sent_and_says_so() {
+    // A hub that never acks: the waiting call waits for a hub.
+    let mut config = Config::new("svc-shutdown-calls", "static://127.0.0.1:1");
+    config.request_timeout = Some(Duration::from_secs(30));
+    let app = SnodraMessaging::builder(config)
+        .await
+        .unwrap()
+        .query_handler::<Hang, _, _>(|_, _| async {
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+        .start()
+        .await
+        .unwrap();
+    let queries = app.queries().clone();
+    let waiting = tokio::spawn({
+        let queries = queries.clone();
+        async move {
+            queries
+                .send(&Elsewhere {}, snodra_messaging::SendOptions::default())
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    let shutdown = tokio::spawn(app.shutdown());
+    let waited = tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .expect("the waiting call ends with the shutdown")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&waited, snodra_messaging::MessagingError::HubUnavailable(m)
+            if m == "'shutdown.Elsewhere' not sent: the app is shutting down"),
+        "{waited:?}"
+    );
+    let after = queries
+        .send(&Elsewhere {}, snodra_messaging::SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&after, snodra_messaging::MessagingError::HubUnavailable(m)
+            if m == "'shutdown.Elsewhere' not sent: the app is shutting down"),
+        "{after:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    shutdown.await.unwrap();
+}
