@@ -1,7 +1,7 @@
 //! TLS to the hub against the in-process fake hub serving TLS with a
 //! certificate generated at test time: the configured CA is trusted (and re-read on reconnect),
 //! another CA is not, `server_name` is what the certificate is checked against, every address form
-//! (a static list, `dns:///`, `https://`) uses TLS, and a plain-text client against a TLS hub, or
+//! (a static list, `dns:///`) uses TLS when it is on (an `https://` address is refused), and a plain-text client against a TLS hub, or
 //! the reverse, fails with a log line that says what to check, not with a hang.
 mod support;
 
@@ -366,25 +366,16 @@ async fn tls_against_a_plain_text_hub_fails_and_says_to_check_tls() {
     hub.stop();
 }
 
-#[tokio::test]
-async fn an_https_address_turns_tls_on_without_hub_tls() {
-    let pki = Pki::new("test CA");
-    let hub = tls_hub(&pki).await;
-    let captured = Captured::default();
-    let _logs = captured.install();
-    // System roots do not hold the test CA: the handshake is attempted and refused.
-    let conn = connection(settings(
-        format!("https://127.0.0.1:{}", hub.addr.port()),
-        None,
-    ));
-    conn.start();
-    // Loading the platform roots can take a moment the first time.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !captured.text().contains("TLS to the hub failed") {
-        assert!(Instant::now() < deadline, "{}", captured.text());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!conn.is_connected());
-    conn.shutdown().await;
-    hub.stop();
+/// An address never turns TLS on (B13): an `https://` address is refused naming the setting
+/// that does, `SNODRA_SERVER_TLS_ENABLED`.
+#[test]
+fn an_https_address_is_refused_naming_the_tls_setting() {
+    let mut config = snodra_messaging::Config::new("svc", "https://127.0.0.1:7000");
+    let refused = config.validate().unwrap_err().to_string();
+    assert!(
+        refused.contains("SNODRA_SERVER_ADDRESS") && refused.contains("SNODRA_SERVER_TLS_ENABLED"),
+        "{refused}"
+    );
+    config.hub_address = "static://127.0.0.1:7000".into();
+    assert!(config.validate().is_ok());
 }

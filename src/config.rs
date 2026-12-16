@@ -69,7 +69,8 @@ pub struct Config {
     pub instance_id: String,
     /// The hubs to connect to: `host:port` (`static://` prefix optional), a
     /// comma-separated list of them, or one `dns:///name:port` whose addresses are re-resolved
-    /// every 30 s. One address is the single-hub setup.
+    /// every 30 s. One address is the single-hub setup. Any other form (`http://`, `https://`,
+    /// a path, no port) fails [`validate`](Self::validate).
     pub hub_address: String,
     /// Whether the service connects to the hubs (`SNODRA_SERVER_ENABLED`, default true). Off, it
     /// never connects (`hub_address` must still parse, nothing dials it): events, processors,
@@ -145,8 +146,7 @@ pub struct Config {
     pub hub_token_file: Option<PathBuf>,
     /// TLS to the hubs (`SNODRA_SERVER_TLS_ENABLED=true`, with `SNODRA_SERVER_TLS_CA_FILE` and
     /// `SNODRA_SERVER_TLS_SERVER_NAME`; a client certificate turns it on too). `None` (the
-    /// default): plain text, unless an address starts with `https://` (then TLS with the
-    /// platform roots). Needed when the hub serves TLS.
+    /// default): plain text; an address never turns TLS on. Needed when the hub serves TLS.
     pub hub_tls: Option<HubTls>,
     /// Authenticate to the hubs with an OAuth2 client-credentials access token (JWT) instead of a
     /// static token (`SNODRA_SERVER_OAUTH2_TOKEN_URI` set makes it `Some`). One token

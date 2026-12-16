@@ -31,7 +31,7 @@
 //!
 //! Access control: the static token, from `HubSettings::token` or, winning over it, read from
 //! `HubSettings::token_file` before every connect, goes in `Register.credentials.token` of every
-//! stream; it is never logged. `HubSettings::tls` (or an `https://` address) makes the channel TLS.
+//! stream; it is never logged. `HubSettings::tls` makes the channel TLS.
 //!
 //! JWT authentication: with `HubSettings::token_provider` every new stream asks the
 //! provider for an access token before it connects and registers with it in
@@ -109,7 +109,7 @@ static NEXT_STREAM: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub struct HubSettings {
-    /// `host:port`, optionally prefixed with `static://` or `http://`. For a [`super::HubPool`]:
+    /// `host:port`, optionally prefixed with `static://`. For a [`super::HubPool`]:
     /// the whole `hub_address` (a list or `dns:///name:port`, see [`super::HubTargets`]).
     pub address: String,
     pub backoff_min: Duration,
@@ -134,7 +134,7 @@ pub struct HubSettings {
     /// `token`. When it cannot be read, or is empty after a good read (a rotation caught half
     /// way), the last token read from it is kept; empty at startup is no token.
     pub token_file: Option<PathBuf>,
-    /// TLS to the hub (`Config.hub_tls`); `None` is plain text unless the address is `https://`.
+    /// TLS to the hub (`Config.hub_tls`); `None` is plain text.
     pub tls: Option<HubTls>,
     /// The OAuth2 client-credentials token provider (`Config.hub_oauth2`): every stream
     /// registers with a JWT from it in `Register.credentials.jwt`, and the tokens it refreshes go
@@ -1420,7 +1420,7 @@ impl HubConnection {
             }
             None => None,
         };
-        let tls = tls::effective(self.settings.tls.as_ref(), &self.settings.address);
+        let tls = self.settings.tls.clone();
         let mut target = grpc_target(&self.settings.address);
         if tls.is_some() {
             // tonic speaks TLS only to an `https` URI, whatever the endpoint's TLS config says.
@@ -2020,14 +2020,11 @@ fn ticker(period: Duration) -> tokio::time::Interval {
     t
 }
 
-/// `static://host:port` or `host:port` → `http://host:port`; explicit `http(s)://` kept.
+/// `static://host:port` or `host:port` → `http://host:port` (tonic's URI; TLS turns it into
+/// `https://` when the settings ask for TLS).
 pub(crate) fn grpc_target(address: &str) -> String {
     let stripped = address.strip_prefix("static://").unwrap_or(address);
-    if stripped.starts_with("http://") || stripped.starts_with("https://") {
-        stripped.to_string()
-    } else {
-        format!("http://{stripped}")
-    }
+    format!("http://{stripped}")
 }
 
 /// The status codes with which a hub closes a stream to refuse the registration: the hub's
@@ -2157,10 +2154,6 @@ mod tests {
     fn target_forms() {
         assert_eq!(grpc_target("static://hub:7000"), "http://hub:7000");
         assert_eq!(grpc_target("hub:7000"), "http://hub:7000");
-        assert_eq!(
-            grpc_target("http://localhost:7002"),
-            "http://localhost:7002"
-        );
     }
 
     fn permits_in(rx: &mut mpsc::Receiver<ClientMessage>) -> Vec<u32> {

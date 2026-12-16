@@ -21,20 +21,6 @@ pub fn read_ca_file(path: &Path) -> Result<Vec<u8>, String> {
     Ok(pem)
 }
 
-/// The TLS settings that apply to `address`: the configured ones, else (for an `https://` address)
-/// the defaults, else `None` (plain text).
-pub(crate) fn effective(configured: Option<&HubTls>, address: &str) -> Option<HubTls> {
-    let https = address
-        .strip_prefix("static://")
-        .unwrap_or(address)
-        .starts_with("https://");
-    match configured {
-        Some(tls) => Some(tls.clone()),
-        None if https => Some(HubTls::default()),
-        None => None,
-    }
-}
-
 /// Adds TLS to `endpoint`, presenting `identity` (mutual TLS) when there is one. The CA file
 /// is read now, so a rotated CA applies at the next connect.
 pub(crate) fn configure(
@@ -86,23 +72,6 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn https_addresses_get_tls_even_when_none_is_configured() {
-        assert_eq!(effective(None, "static://hub:7000"), None);
-        assert_eq!(effective(None, "hub:7000"), None);
-        assert_eq!(effective(None, "https://hub:7000"), Some(HubTls::default()));
-        assert_eq!(
-            effective(None, "static://https://hub:7000"),
-            Some(HubTls::default())
-        );
-        let tls = HubTls {
-            server_name: Some("hub".into()),
-            ..HubTls::default()
-        };
-        assert_eq!(effective(Some(&tls), "hub:7000"), Some(tls.clone()));
-        assert_eq!(effective(Some(&tls), "http://hub:7000"), Some(tls));
-    }
 
     #[test]
     fn a_ca_file_must_hold_a_certificate() {

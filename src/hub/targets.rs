@@ -1,9 +1,10 @@
 //! The hubs an instance connects to (`SNODRA_SERVER_ADDRESS`), and the pure rules that
 //! pick one of them for a request.
 //!
-//! - **Targets**: a comma-separated list of `host:port` (`static://` or `http(s)://` prefix
-//!   optional), or one `dns:///name:port` whose addresses are re-resolved every
-//!   [`DNS_REFRESH`]. One target is the single-hub setup of before.
+//! - **Targets**: a comma-separated list of `host:port` (`static://` prefix optional), or one
+//!   `dns:///name:port` whose addresses are re-resolved every [`DNS_REFRESH`]. One target is the
+//!   single-hub setup. Any other form (`http://`, `https://`, a path, no port) is refused: TLS
+//!   comes from `SNODRA_SERVER_TLS_ENABLED` alone, never from an address.
 //! - **Unkeyed requests** go round-robin over the hubs whose stream is acknowledged.
 //! - **Keyed requests** go to the live hub with the highest [`rendezvous_score`] of
 //!   `(hub_id, routing key)`: a key keeps its hub while the set of hubs is stable, and only the
@@ -75,6 +76,12 @@ impl HubTargets {
         let mut seen = Vec::new();
         let mut targets = Vec::new();
         for entry in entries {
+            let bare = entry.strip_prefix("static://").unwrap_or(entry).trim();
+            if !is_host_port(bare) {
+                return Err(bad(&format!(
+                    "'{bare}' is not host:port with a port from 1 to 65535; the accepted forms are a comma list of host:port, static://host:port,..., or one dns:///name:port (TLS comes from SNODRA_SERVER_TLS_ENABLED, never from the address)"
+                )));
+            }
             let normalized = grpc_target(entry);
             if !seen.contains(&normalized) {
                 seen.push(normalized);
@@ -85,13 +92,37 @@ impl HubTargets {
     }
 }
 
+/// `host:port`: a host name or IPv4 address, or an IPv6 address in brackets, then a port from 1
+/// to 65535; no scheme, no path, no user.
+fn is_host_port(target: &str) -> bool {
+    let Some((host, port)) = target.rsplit_once(':') else {
+        return false;
+    };
+    let port_ok = !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u32>().is_ok_and(|p| (1..=65_535).contains(&p));
+    let host_ok = if let Some(inner) = host.strip_prefix('[') {
+        inner.strip_suffix(']').is_some_and(|ip| {
+            !ip.is_empty()
+                && ip
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":.%".contains(&b))
+        })
+    } else {
+        !host.is_empty()
+            && !host
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b":/[]@?#".contains(&b))
+    };
+    port_ok && host_ok
+}
+
 /// The id of a hub whose `RegisterAck.hub_id` is empty (a real hub always names itself;
-/// defensive): its target as `host:port`, the `static://` or `http(s)://` prefix stripped.
+/// defensive): its target as `host:port`, the `static://` prefix stripped.
 pub fn target_id(address: &str) -> String {
-    let address = address.strip_prefix("static://").unwrap_or(address);
-    ["http://", "https://"]
-        .iter()
-        .find_map(|p| address.strip_prefix(p))
+    address
+        .strip_prefix("static://")
         .unwrap_or(address)
         .to_string()
 }
@@ -184,7 +215,7 @@ mod tests {
         for a in [
             "static://hub:7000",
             "hub:7000",
-            "http://localhost:7002",
+            "localhost:7002",
             " hub:7000 ",
         ] {
             assert_eq!(HubTargets::parse(a).unwrap(), statics(&[a.trim()]), "{a}");
@@ -199,7 +230,7 @@ mod tests {
         );
         // The same hub written two ways is still one target.
         assert_eq!(
-            HubTargets::parse("hub-1:7000,static://hub-1:7000,http://hub-1:7000").unwrap(),
+            HubTargets::parse("hub-1:7000,static://hub-1:7000").unwrap(),
             statics(&["hub-1:7000"])
         );
     }
@@ -229,8 +260,6 @@ mod tests {
         for (address, id) in [
             ("static://hub:7000", "hub:7000"),
             ("hub:7000", "hub:7000"),
-            ("http://hub:7000", "hub:7000"),
-            ("https://hub:7000", "hub:7000"),
             ("10.0.0.1:7000", "10.0.0.1:7000"),
             ("[::1]:7000", "[::1]:7000"),
         ] {
@@ -286,6 +315,39 @@ mod tests {
                 "{bad:?} accepted: {:?}",
                 HubTargets::parse(bad)
             );
+        }
+    }
+
+    /// B13: only `host:port`, `static://host:port` and one `dns:///name:port`; another scheme,
+    /// `http://` and `https://` included, a path or a missing port fail naming the setting.
+    #[test]
+    fn an_address_in_another_form_is_refused_naming_the_setting() {
+        for bad in [
+            "http://hub:7000",
+            "https://hub:7000",
+            "static://https://hub:7000",
+            "grpc://hub:7000",
+            "hub",
+            "hub:0",
+            "hub:65536",
+            "hub:7000/path",
+            "hub-1:7000,https://hub-2:7000",
+            "user@hub:7000",
+        ] {
+            let refused = HubTargets::parse(bad);
+            assert!(
+                matches!(&refused, Err(MessagingError::InvalidMessage(m))
+                    if m.contains("SNODRA_SERVER_ADDRESS") && m.contains("SNODRA_SERVER_TLS_ENABLED")),
+                "{bad}: {refused:?}"
+            );
+        }
+        for good in [
+            "hub:7000",
+            "static://hub:7000",
+            "10.0.0.1:7000",
+            "[::1]:7000",
+        ] {
+            assert!(HubTargets::parse(good).is_ok(), "{good}");
         }
     }
 
