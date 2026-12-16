@@ -201,7 +201,7 @@ struct Letter<'a> {
     event_id: Option<&'a str>,
     type_name: &'a str,
     reason: DeadLetterReason,
-    /// Milliseconds after a fixed base, for `parkedAt`.
+    /// Milliseconds after [`base_ms`], for `parkedAt`.
     parked: i64,
 }
 
@@ -271,10 +271,17 @@ impl<'a> Letter<'a> {
             } else {
                 0
             },
-            1_762_250_000_000 + self.parked,
+            base_ms() + self.parked,
             Duration::from_secs(86_400),
         )
     }
+}
+
+/// The fixed base of `parkedAt`: an hour ago, taken once, so a letter's `expireAt` (a day later) is
+/// still ahead and the store, which hides expired letters, lists it.
+fn base_ms() -> i64 {
+    static BASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| snodra_messaging::time::now_ms() - 3_600_000)
 }
 
 fn names(letters: &[DeadLetter]) -> Vec<&str> {
