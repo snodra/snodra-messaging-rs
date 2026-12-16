@@ -37,6 +37,7 @@ use snodra_messaging::store::{
     DeadLetterStore, ExternalCallStore, MessageStore, OutboxStore, ProcessedEventStore,
     ProcessorControlStore, SagaStores, StoreError, Tx, TxProvider,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod control;
 mod dead_letters;
@@ -70,18 +71,24 @@ impl MongoStore {
     /// The stores over `db`; `client` (the one `db` comes from) starts the sessions.
     pub fn new(client: Client, db: Database) -> MongoStore {
         let clock = Arc::new(RwLock::new(Clock::system()));
+        let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
         MongoStore {
-            tx: Arc::new(MongoTx { client }),
-            outbox: Arc::new(outbox::MongoOutboxStore::new(&db, Arc::clone(&clock))),
-            processed: Arc::new(processed::MongoProcessedEventStore::new(&db)),
+            tx: Arc::new(MongoTx { client, owner }),
+            outbox: Arc::new(outbox::MongoOutboxStore::new(
+                &db,
+                Arc::clone(&clock),
+                owner,
+            )),
+            processed: Arc::new(processed::MongoProcessedEventStore::new(&db, owner)),
             dead_letters: Arc::new(dead_letters::MongoDeadLetterStore::new(
                 &db,
                 Arc::clone(&clock),
+                owner,
             )),
             clock,
             control: Arc::new(control::MongoProcessorControlStore::new(&db)),
             external: Arc::new(external::MongoExternalCallStore::new(&db)),
-            sagas: Arc::new(sagas::MongoSagaStore::new(&db)),
+            sagas: Arc::new(sagas::MongoSagaStore::new(&db, owner)),
             db,
         }
     }
@@ -159,14 +166,26 @@ pub trait MongoTxExt {
 
 impl MongoTxExt for Tx {
     fn session(&mut self) -> &mut ClientSession {
-        self.get_mut::<ClientSession>()
+        &mut self
+            .get_mut::<StoreSession>()
             .expect("the transaction is not the MongoDB store's: it holds no session")
+            .session
     }
 }
+
+/// What a [`Tx`] of the MongoDB store holds: a session, and which store began it.
+pub(crate) struct StoreSession {
+    owner: u64,
+    session: ClientSession,
+}
+
+/// One id per [`MongoStore`]: a transaction is only the store's that began it.
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
 /// Transactions are sessions of `client`.
 struct MongoTx {
     client: Client,
+    owner: u64,
 }
 
 impl TxProvider for MongoTx {
@@ -174,34 +193,52 @@ impl TxProvider for MongoTx {
         Box::pin(async move {
             let mut session = self.client.start_session().await.store()?;
             session.start_transaction().await.store()?;
-            Ok(Tx::new(session))
+            Ok(Tx::new(StoreSession {
+                owner: self.owner,
+                session,
+            }))
         })
     }
 
     fn plain(&self) -> BoxFuture<'_, Result<Tx, StoreError>> {
-        Box::pin(async move { Ok(Tx::new(self.client.start_session().await.store()?)) })
+        Box::pin(async move {
+            Ok(Tx::new(StoreSession {
+                owner: self.owner,
+                session: self.client.start_session().await.store()?,
+            }))
+        })
     }
 
     fn commit<'a>(&'a self, tx: &'a mut Tx) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move { session(tx)?.commit_transaction().await.store() })
+        Box::pin(async move { session(tx, self.owner)?.commit_transaction().await.store() })
     }
 
     fn abort<'a>(&'a self, tx: &'a mut Tx) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(session) = tx.get_mut::<ClientSession>() {
+            if let Ok(session) = session(tx, self.owner) {
                 let _ = session.abort_transaction().await;
             }
         })
     }
 }
 
-/// The session of `tx`; an error when it holds none (another store's transaction).
-pub(crate) fn session(tx: &mut Tx) -> Result<&mut ClientSession, StoreError> {
-    tx.get_mut::<ClientSession>().ok_or_else(|| {
-        StoreError::Failed(MessagingError::Storage(
-            "the MongoDB store was given a transaction that holds no session".into(),
-        ))
-    })
+/// The session of `tx`, a transaction the store `owner` began; refused when it holds none or is
+/// another store's (another add-on's, or another `MongoStore`'s): a write outside the caller's
+/// transaction would not commit or roll back with it.
+pub(crate) fn session(tx: &mut Tx, owner: u64) -> Result<&mut ClientSession, StoreError> {
+    match tx.get_mut::<StoreSession>() {
+        Some(s) if s.owner == owner => Ok(&mut s.session),
+        Some(_) => Err(StoreError::Failed(MessagingError::Storage(
+            "the MongoDB store was given a transaction that is not its own (another MongoStore's): \
+             the writes would not commit or roll back with it"
+                .into(),
+        ))),
+        None => Err(StoreError::Failed(MessagingError::Storage(
+            "the MongoDB store was given a transaction that is not its own (it holds no session of \
+             this store): the writes would not commit or roll back with it"
+                .into(),
+        ))),
+    }
 }
 
 const WRITE_CONFLICT: i32 = 112;

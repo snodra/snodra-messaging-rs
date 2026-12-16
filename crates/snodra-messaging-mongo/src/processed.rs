@@ -16,12 +16,15 @@ pub(crate) const PROCESSED_EVENTS_COLLECTION: &str = "processed_events";
 
 pub(crate) struct MongoProcessedEventStore {
     markers: Collection<Document>,
+    /// The store whose transactions this one joins (`crate::session`).
+    owner: u64,
 }
 
 impl MongoProcessedEventStore {
-    pub(crate) fn new(db: &Database) -> MongoProcessedEventStore {
+    pub(crate) fn new(db: &Database, owner: u64) -> MongoProcessedEventStore {
         MongoProcessedEventStore {
             markers: db.collection(PROCESSED_EVENTS_COLLECTION),
+            owner,
         }
     }
 }
@@ -57,7 +60,7 @@ impl ProcessedEventStore for MongoProcessedEventStore {
             match self
                 .markers
                 .insert_one(marker_document(marker))
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
             {
                 Ok(_) => Ok(true),

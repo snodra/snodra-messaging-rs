@@ -106,15 +106,18 @@ pub(crate) fn payload_document(type_name: &str, payload: &[u8]) -> Result<Docume
 
 pub(crate) struct MongoOutboxStore {
     docs: Collection<OutboxDocument>,
+    /// The store whose transactions this one joins (`crate::session`).
+    owner: u64,
     /// What stamps `sentAt`, `failedAt` and the leases: the application's clock.
     clock: Arc<RwLock<Clock>>,
 }
 
 impl MongoOutboxStore {
-    pub(crate) fn new(db: &Database, clock: Arc<RwLock<Clock>>) -> MongoOutboxStore {
+    pub(crate) fn new(db: &Database, clock: Arc<RwLock<Clock>>, owner: u64) -> MongoOutboxStore {
         MongoOutboxStore {
             docs: db.collection(OUTBOX_COLLECTION),
             clock,
+            owner,
         }
     }
 
@@ -151,7 +154,7 @@ impl OutboxStore for MongoOutboxStore {
             let doc = OutboxDocument::from_entry(entry)?;
             self.docs
                 .insert_one(doc)
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())

@@ -31,11 +31,16 @@ pub(crate) const SAGA_FAILURES_COLLECTION: &str = "saga_failures";
 /// Every saga port.
 pub(crate) struct MongoSagaStore {
     db: Database,
+    /// The store whose transactions this one joins (`crate::session`).
+    owner: u64,
 }
 
 impl MongoSagaStore {
-    pub(crate) fn new(db: &Database) -> MongoSagaStore {
-        MongoSagaStore { db: db.clone() }
+    pub(crate) fn new(db: &Database, owner: u64) -> MongoSagaStore {
+        MongoSagaStore {
+            db: db.clone(),
+            owner,
+        }
     }
 
     fn sagas(&self) -> Collection<SagaDoc> {
@@ -83,7 +88,7 @@ impl MongoSagaStore {
                 filter,
                 doc! { "$set": { "status": "CANCELLED", "finishedAt": date(now) } },
             )
-            .session(session(tx)?)
+            .session(session(tx, self.owner)?)
             .await
             .store()?;
         Ok(())
@@ -100,7 +105,7 @@ impl SagaRepository for MongoSagaStore {
             Ok(self
                 .sagas()
                 .find_one(doc! { "_id": id })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?
                 .map(SagaDocument::from))
@@ -115,7 +120,7 @@ impl SagaRepository for MongoSagaStore {
         value: &'a str,
     ) -> BoxFuture<'a, Result<Vec<SagaDocument>, StoreError>> {
         Box::pin(async move {
-            let session = session(tx)?;
+            let session = session(tx, self.owner)?;
             let mut cursor = self
                 .sagas()
                 .find(doc! {
@@ -140,7 +145,7 @@ impl SagaRepository for MongoSagaStore {
         Box::pin(async move {
             self.sagas()
                 .insert_one(SagaDoc::from(saga))
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())
@@ -160,7 +165,7 @@ impl SagaRepository for MongoSagaStore {
                     doc! { "_id": &saga.id, "version": expected_version },
                     SagaDoc::from(saga),
                 )
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(result.matched_count == 1)
@@ -211,7 +216,7 @@ impl DeadlineStore for MongoSagaStore {
         Box::pin(async move {
             self.deadlines()
                 .insert_one(DeadlineDoc::from(deadline))
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())
@@ -227,7 +232,7 @@ impl DeadlineStore for MongoSagaStore {
             Ok(self
                 .deadlines()
                 .find_one(doc! { "_id": id, "status": "SCHEDULED" })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?
                 .map(DeadlineDocument::from))
@@ -282,7 +287,7 @@ impl DeadlineStore for MongoSagaStore {
                     doc! { "_id": id, "status": "SCHEDULED" },
                     doc! { "$set": { "status": "FIRED", "finishedAt": date(now) } },
                 )
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(result.modified_count == 1)
@@ -348,7 +353,7 @@ impl FailureStore for MongoSagaStore {
             Ok(self
                 .failures()
                 .find_one(doc! { "_id": id })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?
                 .map(SagaFailureDocument::from))
@@ -364,7 +369,7 @@ impl FailureStore for MongoSagaStore {
             self.failures()
                 .replace_one(doc! { "_id": &failure.id }, FailureDoc::from(failure))
                 .upsert(true)
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())
@@ -380,7 +385,7 @@ impl FailureStore for MongoSagaStore {
             let result = self
                 .failures()
                 .delete_one(doc! { "_id": id })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(result.deleted_count == 1)
@@ -405,7 +410,7 @@ impl FailureStore for MongoSagaStore {
                         "$set": { "error": error, "lastFailedAt": date(now) },
                     },
                 )
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(result.matched_count == 1)
@@ -422,7 +427,7 @@ impl FailureStore for MongoSagaStore {
                 Some(t) => doc! { "sagaType": t },
                 None => doc! {},
             };
-            let session = session(tx)?;
+            let session = session(tx, self.owner)?;
             let mut cursor = self
                 .failures()
                 .find(filter)
@@ -446,7 +451,7 @@ impl MarkerStore for MongoSagaStore {
             Ok(self
                 .markers()
                 .find_one(doc! { "_id": id })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?
                 .is_some())
@@ -463,7 +468,7 @@ impl MarkerStore for MongoSagaStore {
         Box::pin(async move {
             self.markers()
                 .insert_one(doc! { "_id": id, "type": type_name, "processedAt": date(now) })
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())
@@ -490,7 +495,7 @@ impl SagaDispatchStore for MongoSagaStore {
             if !entries.is_empty() {
                 self.dispatch()
                     .insert_many(entries.iter().map(DispatchDoc::from))
-                    .session(session(tx)?)
+                    .session(session(tx, self.owner)?)
                     .await
                     .store()?;
             }
@@ -566,7 +571,7 @@ impl SagaDispatchStore for MongoSagaStore {
                     doc! { "_id": id },
                     doc! { "$set": { "dispatchedAt": date(now_ms) } },
                 )
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?;
             Ok(())

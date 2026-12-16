@@ -211,15 +211,22 @@ struct SummaryDocument {
 
 pub(crate) struct MongoDeadLetterStore {
     letters: Collection<DeadLetterDocument>,
+    /// The store whose transactions this one joins (`crate::session`).
+    owner: u64,
     /// What "now" is for a letter's expiry: the application's clock.
     clock: Arc<RwLock<Clock>>,
 }
 
 impl MongoDeadLetterStore {
-    pub(crate) fn new(db: &Database, clock: Arc<RwLock<Clock>>) -> MongoDeadLetterStore {
+    pub(crate) fn new(
+        db: &Database,
+        clock: Arc<RwLock<Clock>>,
+        owner: u64,
+    ) -> MongoDeadLetterStore {
         MongoDeadLetterStore {
             letters: db.collection(DEAD_LETTERS_COLLECTION),
             clock,
+            owner,
         }
     }
 
@@ -433,7 +440,7 @@ impl DeadLetterStore for MongoDeadLetterStore {
             Ok(self
                 .letters
                 .delete_one(self.live(doc! { "_id": id }))
-                .session(session(tx)?)
+                .session(session(tx, self.owner)?)
                 .await
                 .store()?
                 .deleted_count

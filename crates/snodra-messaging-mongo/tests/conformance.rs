@@ -207,3 +207,45 @@ async fn a_changed_retention_fails_until_its_ttl_index_is_changed() {
         .await
         .expect("the changed index is accepted");
 }
+
+/// C5: a transaction that is not the MongoDB store's (another store's, or one of another
+/// MongoDB client) is refused: a write outside the caller's transaction would break the rule.
+#[tokio::test]
+async fn another_stores_transaction_is_refused() {
+    let (_container, client) = mongo().await;
+    let db = client.database(&format!("t{}", uuid::Uuid::new_v4().simple()));
+    let store = MongoStore::new(client.clone(), db.clone());
+    store
+        .init_schema(&snodra_messaging::Config::new("svc", "static://hub:7000"))
+        .await
+        .expect("init");
+    let entry = OutboxEntry {
+        id: "foreign".into(),
+        type_name: "t.Happened".into(),
+        key: None,
+        headers: Default::default(),
+        payload: br#"{"n":1}"#.to_vec(),
+        created_at_ms: 1,
+        seq: 1,
+        attempts: 0,
+    };
+    let mut foreign = snodra_messaging::store::Tx::new(String::from("another store's"));
+    let refused = store.outbox().append(&mut foreign, entry.clone()).await;
+    assert!(refused.is_err(), "another store's transaction: {refused:?}");
+    // A session of another client of the same database is another store's transaction too.
+    let other = MongoStore::new(client.clone(), db.clone());
+    let mut theirs = other.tx().begin().await.expect("begin");
+    let refused = store.outbox().append(&mut theirs, entry.clone()).await;
+    assert!(
+        matches!(&refused, Err(e) if e.to_string().contains("not its own")),
+        "another MongoStore's transaction: {refused:?}"
+    );
+    other.tx().abort(&mut theirs).await;
+    let mut mine = store.tx().begin().await.expect("begin");
+    store
+        .outbox()
+        .append(&mut mine, entry)
+        .await
+        .expect("its own");
+    store.tx().commit(&mut mine).await.expect("commit");
+}
