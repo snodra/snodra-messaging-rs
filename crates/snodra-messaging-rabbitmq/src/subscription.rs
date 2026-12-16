@@ -99,6 +99,33 @@ struct Part {
 }
 
 impl Part {
+    /// Refuses an `offset` at or past the head as far as this subscription knows it: the end
+    /// last read, raised to the next offset taken from the broker.
+    fn below_head(&self, offset: u64) -> Result<(), EventStoreError> {
+        let head = self.head.unwrap_or(0).max(self.next);
+        if offset >= head {
+            return Err(EventStoreError::Invalid(format!(
+                "position {offset} is at or past the head {head} of segment {}",
+                self.segment
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether a redelivery from `from` moves anything: the next position to hand out itself
+    /// changes nothing (`false`), one ahead of it is invalid (it would skip the deliveries in
+    /// between).
+    fn checked_redelivery(&self, from: u64) -> Result<bool, EventStoreError> {
+        let next = self.ready.front().map(offset).unwrap_or(self.next);
+        if from > next {
+            return Err(EventStoreError::Invalid(format!(
+                "position {from} is ahead of the next position {next} of segment {}: a redelivery only moves back",
+                self.segment
+            )));
+        }
+        Ok(from != next)
+    }
+
     /// Acknowledges `offset` and every earlier one; `false` when it does not move the
     /// acknowledged position: already acknowledged, or not handed out in this activation (an
     /// acknowledgement from an earlier activation, whose deliveries may have been handled by
@@ -719,19 +746,25 @@ impl Subscription for RabbitSubscription {
         let mut state = lock(&self.shared.state);
         // A segment revoked meanwhile, or an offset not handed out in this activation: ignored
         // (the delivery comes again to whoever reads the partition).
-        if let Some(part) = state.part(segment)
-            && part.ack(offset)
-        {
-            let _ = part.cmds.send(Cmd::Store);
+        if let Some(part) = state.part(segment) {
+            part.below_head(offset)?;
+            if part.ack(offset) {
+                let _ = part.cmds.send(Cmd::Store);
+            }
         }
         Ok(())
     }
 
+    /// Hands the deliveries from `position` out again: never forward (a position ahead of the
+    /// next one is invalid), nothing for the next one itself, invalid at or past the head.
     fn redeliver(&mut self, segment: &str, position: &str) -> Result<(), EventStoreError> {
         let from = parse(position)?;
         let mut state = lock(&self.shared.state);
         if let Some(part) = state.part(segment).filter(|p| p.active) {
-            part.redeliver(from);
+            part.below_head(from)?;
+            if part.checked_redelivery(from)? {
+                part.redeliver(from);
+            }
         }
         drop(state);
         self.shared.wake();
@@ -838,10 +871,9 @@ fn resume_from(
     ))
 }
 
+/// A position as an offset: a canonical decimal number from 0 to 2^63-1.
 fn parse(position: &str) -> Result<u64, EventStoreError> {
-    position
-        .parse()
-        .map_err(|_| EventStoreError::Invalid(format!("position {position} is not an offset")))
+    snodra_messaging::event_store::offset_position(position).map(|o| o as u64)
 }
 
 /// Every status refresh (sooner until every active partition's head is known): the head of
@@ -1000,6 +1032,45 @@ mod tests {
         p.redeliver(1);
         let order: Vec<u64> = std::iter::from_fn(|| p.hand_out().map(|d| offset(&d))).collect();
         assert_eq!(order, [1, 2, 3]);
+    }
+
+    /// B6/B7 (as the Kotlin add-on): an ack or a redelivery at or past the head (the end last
+    /// read, raised to the next offset taken) is invalid, and a redelivery ahead of the next
+    /// position to hand out is invalid and changes nothing.
+    #[test]
+    fn a_redelivery_ahead_or_a_position_past_the_head_is_refused() {
+        let mut p = part(None, &[0, 1, 2, 3]);
+        p.head = Some(4);
+        p.hand_out();
+        p.hand_out();
+        for at_or_past in [4, 9] {
+            let past = p.below_head(at_or_past);
+            assert!(
+                matches!(&past, Err(EventStoreError::Invalid(m)) if m.contains("at or past the head")),
+                "{at_or_past}: {past:?}"
+            );
+        }
+        assert!(p.below_head(3).is_ok());
+        let ahead = p.checked_redelivery(3);
+        assert!(
+            matches!(&ahead, Err(EventStoreError::Invalid(m)) if m.contains("only moves back")),
+            "{ahead:?}"
+        );
+        assert!(!p.checked_redelivery(2).unwrap(), "the next one: nothing");
+        assert!(p.checked_redelivery(1).unwrap(), "back");
+    }
+
+    /// B15: an offset is a canonical decimal number up to 2^63-1.
+    #[test]
+    fn a_position_that_is_not_a_canonical_offset_is_invalid() {
+        for bad in ["007", "+5", "-1", "", "00", "9223372036854775808", "x"] {
+            assert!(
+                matches!(parse(bad), Err(EventStoreError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(parse("0").unwrap(), 0);
+        assert_eq!(parse("9223372036854775807").unwrap(), i64::MAX as u64);
     }
 
     /// The broker's "no offset stored" means the first offset; a failed read is an error.

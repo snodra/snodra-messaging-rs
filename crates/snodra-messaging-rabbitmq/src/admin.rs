@@ -121,9 +121,7 @@ impl RabbitAdmin {
 }
 
 fn position_of(position: &str) -> Result<u64, EventStoreError> {
-    position
-        .parse()
-        .map_err(|_| EventStoreError::Invalid(format!("position {position:?} is not an offset")))
+    snodra_messaging::event_store::offset_position(position).map(|o| o as u64)
 }
 
 /// A position the segment does not have: past its head.
