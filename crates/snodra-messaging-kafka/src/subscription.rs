@@ -534,22 +534,25 @@ impl Subscription for KafkaSubscription {
 
     /// Moves the partition back to `position`: the next position itself changes nothing, one
     /// ahead of it is invalid (a seek forward would skip the records in between), and so is one at
-    /// or past the head. A partition this instance no longer holds changes nothing.
+    /// or past the head. A partition this instance no longer holds, or whose next position is not
+    /// known yet, changes nothing.
     fn redeliver(&mut self, segment: &str, position: &str) -> Result<(), EventStoreError> {
         let (partition, offset) = parse(segment, position)?;
         self.below_head(partition, offset)?;
         if !lock(&self.shared.assigned).contains(&partition) {
             return Ok(());
         }
-        if let Some(next) = lock(&self.shared.positions).get(&partition).copied() {
-            if offset == next {
-                return Ok(());
-            }
-            if offset > next {
-                return Err(EventStoreError::Invalid(format!(
-                    "position {offset} is ahead of the next position {next} of partition {partition}: a redelivery only moves back"
-                )));
-            }
+        // Nothing read from it yet: nothing to move back (the group's committed offset decides).
+        let Some(next) = lock(&self.shared.positions).get(&partition).copied() else {
+            return Ok(());
+        };
+        if offset == next {
+            return Ok(());
+        }
+        if offset > next {
+            return Err(EventStoreError::Invalid(format!(
+                "position {offset} is ahead of the next position {next} of partition {partition}: a redelivery only moves back"
+            )));
         }
         if self
             .stash
@@ -791,6 +794,21 @@ mod tests {
             },
         );
         sub
+    }
+
+    /// A held partition whose next position is not known yet (nothing read from it): a
+    /// redelivery changes nothing (Kotlin: `next < 0` returns) and seeks nothing.
+    #[tokio::test]
+    async fn a_redelivery_before_the_next_position_is_known_changes_nothing() {
+        let mut sub = holding(0, None).await;
+        lock(&sub.shared.positions).remove(&0);
+        sub.redeliver("0", "3").expect("nothing to move");
+        assert!(
+            !lock(&sub.shared.positions).contains_key(&0),
+            "no position invented"
+        );
+        assert!(sub.rewound.is_empty(), "nothing sought");
+        Box::new(sub).close().await;
     }
 
     /// B7: a redelivery only moves back; one ahead of the next position is invalid and seeks
