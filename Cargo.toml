@@ -54,7 +54,7 @@ tracing = "0.1.44"
 thiserror = "2"
 # Metrics: the library records through the OpenTelemetry API only; the application
 # installs the meter provider (the SDK and an exporter). No provider: the API's no-op meter.
-opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "trace"] }
 
 [features]
 # `saga::testing`: SagaTestFixture and the in-memory saga ports, for a service's own tests
@@ -85,4 +85,4 @@ rdkafka = { version = "0.39.0", features = ["cmake-build"] }
 snodra-messaging-sqlx = { path = "crates/snodra-messaging-sqlx", default-features = false, features = ["postgres"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres"] }
 # The in-memory metric exporter the metrics tests read back (as snodra-server's).
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics", "testing"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics", "trace", "testing"] }

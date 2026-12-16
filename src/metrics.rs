@@ -1,7 +1,7 @@
 //! The library's metrics, through the OpenTelemetry metrics API: the library records,
 //! the application installs the meter provider (the SDK with an exporter, e.g. OTLP to
 //! otel-lgtm). [`SnodraMessaging::builder`](crate::SnodraMessaging::builder) records on
-//! `opentelemetry::global::meter("snodra-messaging-rs")` as the global provider is when it runs,
+//! `opentelemetry::global::meter("snodra")` as the global provider is when it runs,
 //! so the provider is installed before it; with none installed that is the API's no-op meter:
 //! nothing is recorded, an observable gauge's callback never runs, and a measurement costs a
 //! virtual call. [`SnodraMessaging::builder_with_meter`](crate::SnodraMessaging::builder_with_meter)
@@ -29,7 +29,7 @@ use crate::error::MessagingError;
 use crate::proto::RequestKind;
 
 /// The instrumentation scope of every instrument of the library.
-pub const METER_NAME: &str = "snodra-messaging-rs";
+pub const METER_NAME: &str = crate::telemetry::SCOPE;
 
 /// The `type` label of a type this service did not register (a foreign producer's).
 pub const OTHER: &str = "other";
@@ -216,7 +216,7 @@ impl Metrics {
         }
     }
 
-    /// The instruments on `opentelemetry::global::meter("snodra-messaging-rs")`, as the global
+    /// The instruments on `opentelemetry::global::meter("snodra")`, as the global
     /// provider is now (the no-op meter when none is installed).
     pub fn global() -> Metrics {
         Metrics::new(global::meter(METER_NAME))

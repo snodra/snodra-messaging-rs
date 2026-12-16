@@ -17,12 +17,15 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use opentelemetry::context::FutureExt as _;
+
 use crate::context::{CURRENT, MessageContext, hub_headers};
 use crate::error::MessagingError;
 use crate::identity::{Guard, Identity, IdentityResolver};
 use crate::proto::{
     self, ClientMessage, ErrorCode, Reply, RequestKind, RequestMode, client_message, reply,
 };
+use crate::telemetry::RequestSpans;
 use crate::time::duration_text;
 
 use super::connection::{ReplyTo, StreamId};
@@ -81,6 +84,8 @@ pub struct Dispatcher {
     /// Awaited by a subscription request before its identity is resolved (tests: a slow
     /// identity check, to hold requests in admission).
     admission_hook: Option<AdmissionHook>,
+    /// One server span per handled request (scope `snodra`).
+    spans: RequestSpans,
 }
 
 /// What a test runs at the start of a subscription's admission, with the request id.
@@ -135,7 +140,19 @@ impl Dispatcher {
             stream_credit_timeout: crate::config::DEFAULT_STREAM_CREDIT_TIMEOUT,
             subscriptions: Arc::new(Subscriptions::new(DEFAULT_MAX_SUBSCRIPTIONS)),
             admission_hook: None,
+            spans: RequestSpans::global(),
         }
+    }
+
+    /// Records the request spans with `tracer` instead of the global tracer provider's
+    /// (`opentelemetry::global::tracer("snodra")` when the dispatcher was made).
+    pub fn with_tracer<T>(mut self, tracer: T) -> Dispatcher
+    where
+        T: opentelemetry::trace::Tracer + Send + Sync + 'static,
+        T::Span: Send + Sync + 'static,
+    {
+        self.spans = RequestSpans::of(tracer);
+        self
     }
 
     /// The most subscriptions this instance serves at once (`Config.hub_max_subscriptions`;
@@ -396,7 +413,9 @@ impl Dispatcher {
         ended: Option<oneshot::Sender<()>>,
     ) -> Option<Reply> {
         let request_id = req.id.clone();
-        let run = self.run(req, permit, ended);
+        let mut req = req;
+        let span = self.spans.start(&req.r#type, &mut req.headers);
+        let run = self.run(req, permit, ended).with_context(span.context());
         let outcome = match cancel {
             Some(token) => tokio::select! {
                 _ = token.cancelled() => return None,
@@ -409,6 +428,7 @@ impl Dispatcher {
             Err(e) => {
                 let error = hub_error(&request_id, &e);
                 tracing::debug!(request = %request_id, code = error.code, "request rejected: {e}");
+                span.failed(&error.message);
                 reply::Result::Error(error)
             }
         };
@@ -473,10 +493,14 @@ impl Dispatcher {
         // Spawned so that a panic is this request's error, not the dispatcher's; aborted when the
         // caller drops the run (the hub cancelled the request). The handler permit lives in the
         // task: an aborted handler still inside a poll keeps it until it has ended.
-        let mut task = AbortOnDrop(tokio::spawn(CURRENT.scope(ctx.clone(), async move {
-            let (_ended, _permit) = (ended, permit);
-            handler(payload, ctx, guard).await
-        })));
+        let mut task = AbortOnDrop(tokio::spawn(
+            CURRENT
+                .scope(ctx.clone(), async move {
+                    let (_ended, _permit) = (ended, permit);
+                    handler(payload, ctx, guard).await
+                })
+                .with_context(opentelemetry::Context::current()),
+        ));
         let handler_error = |message: String| MessagingError::RemoteHandler {
             type_name: type_name.clone(),
             message,
@@ -733,9 +757,13 @@ impl Dispatcher {
         let type_name = req.r#type.clone();
         let mut credit = req.initial_credit;
         let credit_timeout = self.stream_credit_timeout;
-        let (_permit, ctx, mut items) = match self.open(req).await {
+        let mut req = req;
+        let span = self.spans.start(&req.r#type, &mut req.headers);
+        let opened = self.open(req).with_context(span.context()).await;
+        let (_permit, ctx, mut items) = match opened {
             Ok(opened) => opened,
             Err(e) => {
+                span.failed(&hub_error(&request_id, &e).message);
                 tracing::debug!(request = %request_id, "streaming request rejected: {e}");
                 send_end(&reply_to, &request_id, Some(hub_error(&request_id, &e))).await;
                 return;
@@ -801,7 +829,9 @@ impl Dispatcher {
                 }
             }
         };
-        CURRENT.scope(ctx, pumping).await;
+        let cx = span.context();
+        CURRENT.scope(ctx, pumping).with_context(cx).await;
+        drop(span);
     }
 
     /// Admits a streaming request and runs its handler to the stream of items. The handler is the

@@ -32,6 +32,7 @@ pub mod saga;
 pub mod schema;
 pub mod security;
 pub mod store;
+pub mod telemetry;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod time;

@@ -139,7 +139,7 @@ pub struct SnodraMessaging {
 impl SnodraMessaging {
     /// Prepares the connections (nothing starts yet) so handlers can capture `events()` and the
     /// senders. The metrics are recorded on
-    /// `opentelemetry::global::meter("snodra-messaging-rs")` as the global meter provider is now:
+    /// `opentelemetry::global::meter("snodra")` as the global meter provider is now:
     /// install the application's provider before this call; with none, nothing is recorded.
     pub async fn builder(config: Config) -> Result<SnodraMessagingBuilder, MessagingError> {
         Self::builder_with_meter(
