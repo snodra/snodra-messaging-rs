@@ -120,12 +120,14 @@ or the URL (`sslmode=verify-full`, `ssl-mode=VERIFY_IDENTITY`). The store never 
 | Setting | Variable | Default | What it does |
 |---|---|---|---|
 | `SqlxSettings::notify` | `SNODRA_STORE_SQL_NOTIFY` | `true` | PostgreSQL: appends notify `snodra_outbox` and the relay listens (below); off, the relay polls |
-| `SqlxSettings::purge_interval` | `SNODRA_STORE_SQL_PURGE_INTERVAL_MS` | 60 000 (1 min) | how often the purge runs; `0` turns it off |
+| `SqlxSettings::purge_interval` | `SNODRA_STORE_SQL_PURGE_INTERVAL_MS` (or `SNODRA_STORE_SQL_PURGE_INTERVAL=1m`) | 60 000 (1 min) | how often the purge runs; `0` turns it off |
 | `Config::store_init_schema` | `SNODRA_STORE_INIT_SCHEMA` | `true` | apply the schema at startup; `false`: check it is there |
 | retentions | `SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS`, `SNODRA_EXTERNAL_CALLS_RETENTION_MS`, `SNODRA_SAGAS_ENDED_RETENTION_MS`, `SNODRA_SAGAS_DISPATCH_RETENTION_MS`, `SNODRA_SAGAS_FAILED_RETENTION_MS`, `SNODRA_DEADLINES_RETENTION_MS` | outbox 7 d, markers 30 d, external calls 30 d, ended sagas 30 d, dispatched 7 d, failed 30 d, deadlines 7 d | what the purge keeps |
 
-`SqlxSettings::from_env()` reads the two variables;
-the retentions and `SNODRA_STORE_INIT_SCHEMA` are the core `Config`'s.
+`SqlxSettings::from_env()` reads the two variables (a blank one is unset; a boolean is `true`/`false`, `on`/`off`,
+`yes`/`no` or `1`/`0`) and refuses `SNODRA_STORE_SQL_DRIVER`, naming `SNODRA_STORE_SQL_DIALECT`; the retentions and
+`SNODRA_STORE_INIT_SCHEMA` are the core `Config`'s. The pool's type is the dialect, and the pool is built in code, so
+this crate reads neither `SNODRA_STORE_SQL_URL` nor `SNODRA_STORE_SQL_DIALECT`.
 
 ### Schema
 

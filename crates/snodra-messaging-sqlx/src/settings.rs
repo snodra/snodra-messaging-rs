@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use snodra_messaging::env;
 use snodra_messaging::error::MessagingError;
 
 /// `SNODRA_STORE_SQL_NOTIFY`.
@@ -31,36 +32,32 @@ impl Default for SqlxSettings {
 }
 
 impl SqlxSettings {
-    /// The defaults, with `SNODRA_STORE_SQL_NOTIFY` (`true`/`false`) and `SNODRA_STORE_SQL_PURGE_INTERVAL_MS`
-    /// (milliseconds, 0 = off) when set.
+    /// The defaults, with `SNODRA_STORE_SQL_NOTIFY` (a boolean: `true`/`false`, `on`/`off`,
+    /// `yes`/`no`, `1`/`0`) and `SNODRA_STORE_SQL_PURGE_INTERVAL_MS` (milliseconds, 0 = off; or
+    /// its unit form `SNODRA_STORE_SQL_PURGE_INTERVAL=1m`, never both) when set; a blank variable
+    /// is unset. `SNODRA_STORE_SQL_DRIVER` is refused, naming `SNODRA_STORE_SQL_DIALECT` (the
+    /// pool's type is the dialect in Rust).
     pub fn from_env() -> Result<SqlxSettings, MessagingError> {
         Self::from_vars(|name| std::env::var(name).ok())
     }
 
     fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<SqlxSettings, MessagingError> {
+        let lookup: &dyn Fn(&str) -> Option<String> = &var;
+        let invalid = MessagingError::InvalidMessage;
+        env::refuse_old_names(lookup, &OLD_NAMES).map_err(invalid)?;
         let mut s = SqlxSettings::default();
-        if let Some(v) = var(NOTIFY_VAR) {
-            s.notify = match v.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => true,
-                "false" | "0" | "no" => false,
-                _ => {
-                    return Err(MessagingError::InvalidMessage(format!(
-                        "{NOTIFY_VAR} must be true or false, got '{v}'"
-                    )));
-                }
-            };
+        if let Some(notify) = env::read_flag(lookup, NOTIFY_VAR).map_err(invalid)? {
+            s.notify = notify;
         }
-        if let Some(v) = var(PURGE_INTERVAL_VAR) {
-            let ms: u64 = v.trim().parse().map_err(|_| {
-                MessagingError::InvalidMessage(format!(
-                    "{PURGE_INTERVAL_VAR} must be a number of milliseconds, got '{v}'"
-                ))
-            })?;
-            s.purge_interval = Duration::from_millis(ms);
+        if let Some(d) = env::read_duration(lookup, PURGE_INTERVAL_VAR).map_err(invalid)? {
+            s.purge_interval = d;
         }
         Ok(s)
     }
 }
+
+/// The add-on's old names, refused naming their replacement.
+const OLD_NAMES: [(&str, &str); 1] = [("SNODRA_STORE_SQL_DRIVER", "SNODRA_STORE_SQL_DIALECT")];
 
 #[cfg(test)]
 mod tests {
@@ -98,5 +95,34 @@ mod tests {
         );
         assert!(read(&[(NOTIFY_VAR, "maybe")]).is_err());
         assert!(read(&[(PURGE_INTERVAL_VAR, "1m")]).is_err());
+    }
+
+    #[test]
+    fn the_shared_forms_blanks_and_old_names() {
+        let s = read(&[
+            (NOTIFY_VAR, "OFF"),
+            ("SNODRA_STORE_SQL_PURGE_INTERVAL", "2m"),
+        ])
+        .unwrap();
+        assert!(!s.notify);
+        assert_eq!(s.purge_interval, Duration::from_secs(120));
+        assert_eq!(
+            read(&[(NOTIFY_VAR, " "), (PURGE_INTERVAL_VAR, "")]).unwrap(),
+            SqlxSettings::default()
+        );
+        let both = read(&[
+            (PURGE_INTERVAL_VAR, "60000"),
+            ("SNODRA_STORE_SQL_PURGE_INTERVAL", "1m"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(both.contains("SNODRA_STORE_SQL_PURGE_INTERVAL_MS and SNODRA_STORE_SQL_PURGE_INTERVAL are both set"), "{both}");
+        let old = read(&[("SNODRA_STORE_SQL_DRIVER", "postgres")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            old.contains("SNODRA_STORE_SQL_DRIVER is no longer read, use SNODRA_STORE_SQL_DIALECT"),
+            "{old}"
+        );
     }
 }
