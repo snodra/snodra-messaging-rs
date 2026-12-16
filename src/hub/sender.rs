@@ -364,7 +364,9 @@ impl RemoteError {
 }
 
 /// A `ReplyPart` as the caller sees it: the payload decoded with the unary reply codec.
-fn decode_part<R: DeserializeOwned + 'static>(part: proto::ReplyPart) -> ScatterPart<R> {
+fn decode_part<R: DeserializeOwned + crate::schema::MessageSchema + 'static>(
+    part: proto::ReplyPart,
+) -> ScatterPart<R> {
     let outcome = match part.error {
         Some(e) => Err(RemoteError {
             code: ErrorCode::try_from(e.code).unwrap_or(ErrorCode::Unspecified),
@@ -388,7 +390,7 @@ fn decode_part<R: DeserializeOwned + 'static>(part: proto::ReplyPart) -> Scatter
 }
 
 /// The result of a gather from its parts (in arrival order) and its end.
-fn assemble<R: DeserializeOwned + 'static>(
+fn assemble<R: DeserializeOwned + crate::schema::MessageSchema + 'static>(
     parts: Vec<proto::ReplyPart>,
     end: Option<&proto::ReplyEnd>,
 ) -> ScatterResult<R> {
@@ -827,7 +829,7 @@ impl Streaming {
     /// Decodes `part` for the caller and counts it as consumed: once half the window was, the
     /// hub gets a `Flow` for that much. A part that does not decode ends the stream (the handler
     /// is cancelled).
-    async fn item<R: DeserializeOwned + 'static>(
+    async fn item<R: DeserializeOwned + crate::schema::MessageSchema + 'static>(
         &mut self,
         part: proto::ReplyPart,
     ) -> Result<R, MessagingError> {
@@ -1131,7 +1133,7 @@ impl Sender {
     /// Decodes the reply of a call started at `started` and times the call with its final outcome
     /// (`snodra.hub.client.request.duration`; a reply that does not decode is
     /// [`DECODE_FAILED`]). A call its caller dropped records nothing.
-    fn decoded<R: DeserializeOwned + 'static>(
+    fn decoded<R: DeserializeOwned + crate::schema::MessageSchema + 'static>(
         &self,
         kind: RequestKind,
         type_name: &str,

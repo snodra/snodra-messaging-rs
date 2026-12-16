@@ -429,6 +429,42 @@ pub mod bytes_base64 {
     }
 }
 
+/// The schema of `T`'s value as the codec checks a payload against it (`uniqueItems` and the
+/// `date-time` strings), generated once per type; `None` when it has nothing to check or `T`'s
+/// schema is refused (a type described by a checked-in schema only).
+pub(crate) fn decode_checks<T: MessageSchema>() -> Option<Arc<Value>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<TypeId, Option<Arc<Value>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let id = TypeId::of::<T>();
+    if let Some(found) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&id) {
+        return found.clone();
+    }
+    let mut cx = SchemaContext::new(1);
+    let checks = T::describe(&mut cx)
+        .ok()
+        .map(Described::nested)
+        .filter(has_checks)
+        .map(Arc::new);
+    cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(id, checks.clone());
+    checks
+}
+
+fn has_checks(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            map.get("uniqueItems") == Some(&Value::Bool(true))
+                || map.get("format").and_then(Value::as_str) == Some("date-time")
+                || map.values().any(has_checks)
+        }
+        Value::Array(items) => items.iter().any(has_checks),
+        _ => false,
+    }
+}
+
 #[doc(hidden)]
 pub mod __private {
     //! What the derive uses to read a type's message type name without a trait bound.

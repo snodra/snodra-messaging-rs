@@ -222,7 +222,7 @@ impl ExternalCalls {
         body: Fut,
     ) -> Result<R, MessagingError>
     where
-        R: Serialize + DeserializeOwned + 'static,
+        R: Serialize + DeserializeOwned + crate::schema::MessageSchema + 'static,
         Fut: Future<Output = Result<R, MessagingError>>,
     {
         let (attempts, owner) = match self.begin(key, external_idempotent, label).await? {

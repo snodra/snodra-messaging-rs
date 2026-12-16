@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::MessagingError;
+use crate::schema::{self, MessageSchema};
 
 /// `value` as JSON. A NaN or an infinite number is an encoding failure (nothing is sent), never
 /// the `null` serde_json writes for it (messages.md, Decoding a field).
@@ -14,54 +15,258 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, MessagingError> {
     Ok(serde_json::to_vec(value)?)
 }
 
-/// `bytes` as a `T`. Nothing is coerced; an integer field also takes a whole number written with
-/// a fraction or an exponent (`1.0`, `1e2`), as messages.md's table says.
-pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, MessagingError> {
-    match serde_json::from_slice(bytes) {
-        Ok(value) => Ok(value),
+/// `bytes` as a `T`, by the case table of messages.md (Decoding a field). Nothing is coerced; an
+/// integer field also takes a whole number written with a fraction or an exponent (`1.0`, `1e2`),
+/// read exactly (never through a float). What `T`'s schema says is checked too: a set (an array
+/// with `uniqueItems`) refuses a repeated item, and a timestamp (`date-time`) refuses more than 9
+/// fraction digits or a space for its `T`. Anything refused is a decoding failure.
+pub fn decode<T: DeserializeOwned + MessageSchema>(bytes: &[u8]) -> Result<T, MessagingError> {
+    let (value, read) = match serde_json::from_slice(bytes) {
+        Ok(value) => (value, None),
         Err(error) => {
             // Again with every whole number written as an integer, when there is one to rewrite.
-            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            let Some(rewritten) = whole_numbers_as_integers(bytes) else {
                 return Err(error.into());
             };
-            if !whole_numbers_as_integers(&mut value) {
-                return Err(error.into());
+            match serde_json::from_slice(&rewritten) {
+                Ok(value) => (value, Some(rewritten)),
+                Err(_) => return Err(error.into()),
             }
-            serde_json::from_value(value).map_err(|_| error.into())
         }
+    };
+    if let Some(schema) = schema::decode_checks::<T>() {
+        let json: serde_json::Value = serde_json::from_slice(read.as_deref().unwrap_or(bytes))?;
+        if let Err(reason) = check(&schema, &json, &mut String::new()) {
+            return Err(<serde_json::Error as serde::de::Error>::custom(reason).into());
+        }
+    }
+    Ok(value)
+}
+
+/// What `T`'s schema asks of `value` beyond serde: the items of a `uniqueItems` array distinct,
+/// a `date-time` string with at most 9 fraction digits and a `T` between the date and the time.
+fn check(
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+    path: &mut String,
+) -> Result<(), String> {
+    use serde_json::Value;
+    let Value::Object(s) = schema else {
+        return Ok(());
+    };
+    if value.is_null() {
+        return Ok(());
+    }
+    if let Some(Value::Array(branches)) = s.get("anyOf") {
+        for branch in branches {
+            if branch.get("type").and_then(Value::as_str) != Some("null") {
+                check(branch, value, path)?;
+            }
+        }
+        return Ok(());
+    }
+    match value {
+        Value::Array(items) => {
+            if s.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (i, item) in items.iter().enumerate() {
+                    if items[..i].iter().any(|other| same(other, item)) {
+                        return Err(format!(
+                            "{} has the item {item} twice, which a set refuses",
+                            at(path)
+                        ));
+                    }
+                }
+            }
+            if let Some(item) = s.get("items") {
+                for (i, v) in items.iter().enumerate() {
+                    let len = path.len();
+                    path.push_str(&format!("[{i}]"));
+                    check(item, v, path)?;
+                    path.truncate(len);
+                }
+            }
+        }
+        Value::Object(fields) => {
+            let props = s.get("properties").and_then(Value::as_object);
+            let extra = s.get("additionalProperties");
+            for (name, v) in fields {
+                let Some(field) = props.and_then(|p| p.get(name)).or(extra) else {
+                    continue;
+                };
+                let len = path.len();
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(name);
+                check(field, v, path)?;
+                path.truncate(len);
+            }
+        }
+        Value::String(text) if s.get("format").and_then(Value::as_str) == Some("date-time") => {
+            timestamp(text).map_err(|reason| format!("{} {reason}", at(path)))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn at(path: &str) -> String {
+    if path.is_empty() {
+        "the value".to_string()
+    } else {
+        format!("the field {path}")
     }
 }
 
-/// Rewrites each floating-point number of `value` that is a whole number in the 64-bit integer
-/// range as that integer (exactly: a whole `f64` below 2^63 converts without loss); whether any was.
-fn whole_numbers_as_integers(value: &mut serde_json::Value) -> bool {
+/// Two items equal as JSON values, a number by its value (`1` and `1.0` are one item).
+fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value;
-    match value {
-        Value::Number(n) if n.is_f64() => {
-            let Some(x) = n.as_f64() else { return false };
-            // An integer literal beyond the 64-bit range parses as an f64 that may round into it
-            // (-9223372036854775809 is -2^63 as an f64): exactly ±2^63 is never taken.
-            let whole = x.is_finite() && x.fract() == 0.0 && x.abs() != 9_223_372_036_854_775_808.0;
-            if whole && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&x) {
-                *value = Value::from(x as i64);
-                true
-            } else if whole && (0.0..18_446_744_073_709_551_616.0).contains(&x) {
-                *value = Value::from(x as u64);
-                true
-            } else {
-                false
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
+                (Some(x), Some(y), _, _) => x == y,
+                (_, _, Some(x), Some(y)) => x == y,
+                _ => x.as_f64() == y.as_f64(),
             }
         }
-        Value::Array(items) => items
-            .iter_mut()
-            .map(whole_numbers_as_integers)
-            .fold(false, |a, b| a | b),
-        Value::Object(fields) => fields
-            .values_mut()
-            .map(whole_numbers_as_integers)
-            .fold(false, |a, b| a | b),
-        _ => false,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
     }
+}
+
+/// A timestamp's text beyond what chrono checks: a `T` between the date and the time (chrono also
+/// takes a space) and at most 9 fraction digits (chrono drops the rest).
+fn timestamp(text: &str) -> Result<(), String> {
+    if text.as_bytes().get(10).is_some_and(|b| *b == b' ') {
+        return Err(format!(
+            "{text:?} is not an RFC 3339 timestamp: a space separates the date and the time"
+        ));
+    }
+    if let Some(dot) = text.find('.') {
+        let digits = text[dot + 1..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digits > 9 {
+            return Err(format!(
+                "{text:?} has {digits} fraction digits: a timestamp has at most 9"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `bytes` with every JSON number that has a fraction or an exponent and is a whole number
+/// rewritten as that integer, exactly (`1e2` is `100`, `9007199254740993.0` is
+/// `9007199254740993`); `None` when there is none. A whole number of more than 40 digits is left
+/// as it is (no integer type holds it).
+fn whole_numbers_as_integers(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            // A string, copied as it is.
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(bytes.len());
+            out.extend_from_slice(&bytes[start..i]);
+        } else if b == b'-' || b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len()
+                && matches!(bytes[i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+            {
+                i += 1;
+            }
+            let token = &bytes[start..i];
+            match std::str::from_utf8(token).ok().and_then(whole) {
+                Some(integer) => {
+                    out.extend_from_slice(integer.as_bytes());
+                    changed = true;
+                }
+                None => out.extend_from_slice(token),
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    changed.then_some(out)
+}
+
+/// A JSON number with a fraction or an exponent whose value is whole, as an integer literal of at
+/// most 40 digits; `None` otherwise (an integer literal, a fraction, not a JSON number).
+fn whole(token: &str) -> Option<String> {
+    let (negative, rest) = match token.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(e) => (&rest[..e], Some(&rest[e + 1..])),
+        None => (rest, None),
+    };
+    let (int, frac) = match mantissa.find('.') {
+        Some(p) => (&mantissa[..p], Some(&mantissa[p + 1..])),
+        None => (mantissa, None),
+    };
+    // The JSON grammar: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?, with a fraction or an exponent.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(int) || (int.len() > 1 && int.starts_with('0')) {
+        return None;
+    }
+    if frac.is_some_and(|f| !digits(f)) || (frac.is_none() && exponent.is_none()) {
+        return None;
+    }
+    let exponent: i64 = match exponent {
+        Some(e) => {
+            let unsigned = e.strip_prefix(['+', '-']).unwrap_or(e);
+            if !digits(unsigned) || unsigned.len() > 6 {
+                return None;
+            }
+            e.parse().ok()?
+        }
+        None => 0,
+    };
+    let frac = frac.unwrap_or("");
+    let all = format!("{int}{frac}");
+    let shift = exponent - frac.len() as i64;
+    let significant = all.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some("0".to_string());
+    }
+    let integer = if shift >= 0 {
+        if significant.len() as i64 + shift > 40 {
+            return None;
+        }
+        format!("{significant}{}", "0".repeat(shift as usize))
+    } else {
+        let cut = (-shift) as usize;
+        if cut >= significant.len()
+            || !significant[significant.len() - cut..]
+                .bytes()
+                .all(|b| b == b'0')
+        {
+            return None;
+        }
+        significant[..significant.len() - cut].to_string()
+    };
+    if integer.len() > 40 {
+        return None;
+    }
+    Some(if negative {
+        format!("-{integer}")
+    } else {
+        integer
+    })
 }
 
 /// True when `bytes` parse as a JSON object (the only payload shape the consumer accepts).
@@ -86,7 +291,9 @@ pub fn encode_reply<T: Serialize + 'static>(value: &T) -> Result<Vec<u8>, Messag
 }
 
 /// Decodes a reply; for the unit type `()` an empty object (or an empty body) is accepted.
-pub fn decode_reply<T: DeserializeOwned + 'static>(bytes: &[u8]) -> Result<T, MessagingError> {
+pub fn decode_reply<T: DeserializeOwned + MessageSchema + 'static>(
+    bytes: &[u8],
+) -> Result<T, MessagingError> {
     if is_unit::<T>() {
         let trimmed = String::from_utf8_lossy(bytes);
         let trimmed = trimmed.trim();
@@ -295,26 +502,44 @@ mod finite {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
 
+    use chrono::{DateTime, Utc};
     use serde::{Deserialize, Serialize};
 
     use super::*;
+    use crate::MessageSchema;
 
-    #[derive(Debug, Deserialize, PartialEq)]
+    #[derive(Debug, Deserialize, MessageSchema)]
     struct Ints {
         n: i64,
         small: Option<i32>,
     }
 
-    #[derive(Debug, Deserialize, Serialize, PartialEq)]
+    #[derive(Debug, Deserialize, Serialize, MessageSchema)]
     struct Floats {
         x: f64,
     }
 
-    #[derive(Debug, Deserialize, PartialEq)]
+    #[derive(Debug, Deserialize, MessageSchema)]
     struct Tags {
         tags: BTreeSet<String>,
+    }
+
+    #[derive(Debug, Deserialize, MessageSchema)]
+    struct Numbers {
+        s: HashSet<i32>,
+    }
+
+    #[derive(Debug, Deserialize, MessageSchema)]
+    struct Nested {
+        #[allow(dead_code)]
+        inner: Option<Vec<Tags>>,
+    }
+
+    #[derive(Debug, Deserialize, MessageSchema)]
+    struct Stamp {
+        at: DateTime<Utc>,
     }
 
     fn ints(json: &str) -> Result<Ints, MessagingError> {
@@ -329,6 +554,25 @@ mod tests {
         assert_eq!(ints(r#"{"n":1.20e1}"#).unwrap().n, 12);
         assert_eq!(ints(r#"{"n":-3.0e0}"#).unwrap().n, -3);
         assert_eq!(ints(r#"{"n":1,"small":2.0}"#).unwrap().small, Some(2));
+        assert_eq!(ints(r#"{"n":9223372036854775807}"#).unwrap().n, i64::MAX);
+        assert_eq!(ints(r#"{"n":-9223372036854775808}"#).unwrap().n, i64::MIN);
+    }
+
+    /// A whole number beyond 2^53 written with a fraction is read exactly, never rounded through a
+    /// float (Kotlin reads it as a BigDecimal).
+    #[test]
+    fn a_whole_number_beyond_2_pow_53_with_a_fraction_is_read_exactly() {
+        assert_eq!(
+            ints(r#"{"n":9007199254740993.0}"#).unwrap().n,
+            9_007_199_254_740_993
+        );
+        assert_eq!(
+            ints(r#"{"n":9.007199254740993e15}"#).unwrap().n,
+            9_007_199_254_740_993
+        );
+        assert_eq!(ints(r#"{"n":9223372036854775807.0}"#).unwrap().n, i64::MAX);
+        assert!(ints(r#"{"n":9223372036854775808.0}"#).is_err());
+        assert!(ints(r#"{"n":9007199254740993.5}"#).is_err());
     }
 
     #[test]
@@ -344,6 +588,7 @@ mod tests {
             r#"{"n":1e20}"#,
             r#"{"n":1,"small":2147483648}"#,
             r#"{"n":1,"small":2147483648.0}"#,
+            r#"{"n":1,"small":2.147483648e9}"#,
             r#"{}"#,
             "null",
         ] {
@@ -354,8 +599,18 @@ mod tests {
     #[test]
     fn a_float_field_takes_an_integer_and_not_a_string() {
         assert_eq!(decode::<Floats>(br#"{"x":2}"#).unwrap().x, 2.0);
-        assert!(decode::<Floats>(br#"{"x":"NaN"}"#).is_err());
-        assert!(decode::<Floats>(br#"{"x":NaN}"#).is_err());
+        assert_eq!(decode::<Floats>(br#"{"x":1.5}"#).unwrap().x, 1.5);
+        for text in [
+            r#""NaN""#,
+            r#""Infinity""#,
+            r#""-Infinity""#,
+            "NaN",
+            "Infinity",
+            r#""1.5""#,
+        ] {
+            let json = format!(r#"{{"x":{text}}}"#);
+            assert!(decode::<Floats>(json.as_bytes()).is_err(), "{json}");
+        }
     }
 
     /// NaN and the infinities are an encoding failure: nothing is sent (serde_json writes `null`).
@@ -367,12 +622,40 @@ mod tests {
         assert_eq!(encode(&Floats { x: 1.5 }).unwrap(), br#"{"x":1.5}"#);
     }
 
-    /// A set reads an array in any order.
+    /// A set reads an array in any order; a repeated item is a decoding failure (`uniqueItems`),
+    /// never dropped, also when the repeat is the same number written another way, and inside a
+    /// nested optional list.
     #[test]
-    fn a_set_reads_an_array_in_any_order() {
+    fn a_set_refuses_a_repeated_item() {
         assert_eq!(
             decode::<Tags>(br#"{"tags":["b","a"]}"#).unwrap().tags.len(),
             2
         );
+        assert_eq!(decode::<Numbers>(br#"{"s":[2,1]}"#).unwrap().s.len(), 2);
+        assert!(decode::<Tags>(br#"{"tags":["a","b","a"]}"#).is_err());
+        for json in [r#"{"s":[1,2,1]}"#, r#"{"s":[1,1.0]}"#] {
+            assert!(decode::<Numbers>(json.as_bytes()).is_err(), "{json}");
+        }
+        assert!(decode::<Nested>(br#"{"inner":[{"tags":["x"]},{"tags":["y","y"]}]}"#).is_err());
+        assert!(decode::<Nested>(br#"{"inner":[{"tags":["x"]},{"tags":["x"]}]}"#).is_ok());
+        assert!(decode::<Nested>(br#"{"inner":null}"#).is_ok());
+    }
+
+    /// A timestamp takes 0 to 9 fraction digits; more is a decoding failure, never truncated.
+    #[test]
+    fn a_timestamp_with_more_than_nine_fraction_digits_is_a_decoding_failure() {
+        let at = |s: &str| decode::<Stamp>(format!(r#"{{"at":"{s}"}}"#).as_bytes());
+        assert_eq!(
+            at("2026-10-28T14:03:22.123456789Z")
+                .unwrap()
+                .at
+                .timestamp_subsec_nanos(),
+            123_456_789
+        );
+        assert!(at("2026-10-28T14:03:22+02:00").is_ok());
+        assert!(at("2026-10-28T14:03:22.1234567891Z").is_err());
+        assert!(at("2026-10-28T14:03:22.1234567890+02:00").is_err());
+        assert!(at("2026-10-28T14:03:22").is_err());
+        assert!(decode::<Stamp>(br#"{"at":1761660202}"#).is_err());
     }
 }

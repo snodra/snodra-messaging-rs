@@ -787,7 +787,7 @@ fn check_decoded(
 
 fn erase_request<M, R, F, Fut>(handler: F) -> RequestHandler
 where
-    M: serde::de::DeserializeOwned + Send + 'static,
+    M: serde::de::DeserializeOwned + crate::schema::MessageSchema + Send + 'static,
     R: serde::Serialize + Send + 'static,
     F: Fn(M, MessageContext) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<R, MessagingError>> + Send + 'static,
