@@ -452,8 +452,8 @@ async fn a_service_without_sagas_adapters_or_sources_builds_none_of_it() {
     assert!(e.to_string().contains("need a message store"), "{e}");
     app.shutdown().await;
 
-    // Disabled sagas are not built, even when registered: with the schema setup turned off, the
-    // library writes nothing in the store.
+    // Disabled sagas are not built, even when registered: with the schema setup turned off (and
+    // the schema applied elsewhere: the check passes), the library writes nothing in the store.
     let mut disabled = config(&hub.address());
     disabled.sagas_enabled = false;
     disabled.store_init_schema = false;
@@ -461,7 +461,9 @@ async fn a_service_without_sagas_adapters_or_sources_builds_none_of_it() {
     let app = SnodraMessaging::builder(disabled)
         .await
         .unwrap()
-        .store(support::mongo_store_bare(&uri).await)
+        .store(std::sync::Arc::new(support::Unchecked(
+            support::mongo_store_bare(&uri).await,
+        )))
         .event_store(support::memory_events())
         .saga::<Banner>("app.Banner", |d| {
             d.start_on::<Shouted>("jobId", |e| Some(e.job_id.clone()), |_, _, _| Ok(()))
@@ -504,7 +506,9 @@ async fn a_service_without_sagas_adapters_or_sources_builds_none_of_it() {
     let app = SnodraMessaging::builder(unprepared)
         .await
         .unwrap()
-        .store(support::mongo_store_bare(&uri).await)
+        .store(std::sync::Arc::new(support::Unchecked(
+            support::mongo_store_bare(&uri).await,
+        )))
         .idempotent_command_handler::<PrintBanner, _, _>(
             IdempotencyKey::default(),
             false,

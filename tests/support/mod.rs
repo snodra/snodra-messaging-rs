@@ -168,6 +168,67 @@ pub async fn mongo_store_unreached() -> std::sync::Arc<dyn snodra_messaging::sto
     std::sync::Arc::new(snodra_messaging_mongo::MongoStore::new(client, db))
 }
 
+/// [`mongo_store_unreached`] whose schema check passes without reaching the server (a service
+/// that applies the schema itself, `store_init_schema` off), for the checks that come after it.
+pub async fn mongo_store_unreached_unchecked()
+-> std::sync::Arc<dyn snodra_messaging::store::MessageStore> {
+    std::sync::Arc::new(Unchecked(mongo_store_unreached().await))
+}
+
+/// A message store whose schema check always passes; everything else is `0`'s.
+pub struct Unchecked(pub std::sync::Arc<dyn snodra_messaging::store::MessageStore>);
+
+impl snodra_messaging::store::MessageStore for Unchecked {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn init_schema<'a>(
+        &'a self,
+        config: &'a snodra_messaging::Config,
+    ) -> futures::future::BoxFuture<'a, Result<(), snodra_messaging::store::StoreError>> {
+        self.0.init_schema(config)
+    }
+    fn check_schema<'a>(
+        &'a self,
+        _config: &'a snodra_messaging::Config,
+    ) -> futures::future::BoxFuture<'a, Result<(), snodra_messaging::store::StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn background(
+        &self,
+        config: &snodra_messaging::Config,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> Option<futures::future::BoxFuture<'static, ()>> {
+        self.0.background(config, stop)
+    }
+    fn use_clock(&self, clock: snodra_messaging::saga::Clock) {
+        self.0.use_clock(clock)
+    }
+    fn tx(&self) -> std::sync::Arc<dyn snodra_messaging::store::TxProvider> {
+        self.0.tx()
+    }
+    fn outbox(&self) -> std::sync::Arc<dyn snodra_messaging::store::OutboxStore> {
+        self.0.outbox()
+    }
+    fn processed_events(&self) -> std::sync::Arc<dyn snodra_messaging::store::ProcessedEventStore> {
+        self.0.processed_events()
+    }
+    fn dead_letters(&self) -> std::sync::Arc<dyn snodra_messaging::store::DeadLetterStore> {
+        self.0.dead_letters()
+    }
+    fn processor_control(
+        &self,
+    ) -> std::sync::Arc<dyn snodra_messaging::store::ProcessorControlStore> {
+        self.0.processor_control()
+    }
+    fn external_calls(&self) -> std::sync::Arc<dyn snodra_messaging::store::ExternalCallStore> {
+        self.0.external_calls()
+    }
+    fn sagas(&self) -> snodra_messaging::store::SagaStores {
+        self.0.sagas()
+    }
+}
+
 /// The MongoDB message store of the database `uri` names, without its indexes: nothing is created
 /// in the database until the library writes there.
 pub async fn mongo_store_bare(

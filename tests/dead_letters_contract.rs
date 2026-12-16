@@ -522,7 +522,12 @@ async fn every_shared_fixture_reads_back_through_the_store_and_the_admin_api() {
     for name in FIXTURES {
         raw.insert_one(fixture(name)).await.unwrap();
     }
-    let store = MongoStore::new(client.clone(), db.clone()).dead_letters();
+    // The fixtures' time (as the Kotlin contract test's fixed clock): every letter's expireAt is
+    // still ahead, so none is hidden as expired.
+    let at = fixture_clock();
+    let pinned = MongoStore::new(client.clone(), db.clone());
+    pinned.use_clock(at.clone());
+    let store = pinned.dead_letters();
     for name in FIXTURES {
         let id = fixture(name).get_str("_id").unwrap().to_string();
         let letter = store
@@ -577,11 +582,20 @@ async fn every_shared_fixture_reads_back_through_the_store_and_the_admin_api() {
         assert_eq!(sorted(&to_doc(letter)), sorted(&fixture(name)), "{name}");
     }
     assert_eq!(admin.count(None).await.unwrap(), 6);
-    let store = MongoStore::new(client, db).dead_letters();
+    let pinned = MongoStore::new(client, db);
+    pinned.use_clock(at);
+    let store = pinned.dead_letters();
     assert_eq!(
         store.head("orders", "order-7").await.unwrap().as_deref(),
         Some("orders:snodra.events:1:42")
     );
+}
+
+/// 2026-12-04T10:00:00Z, the time the fixtures were parked around.
+fn fixture_clock() -> snodra_messaging::saga::Clock {
+    snodra_messaging::saga::Clock::new(|| {
+        std::time::UNIX_EPOCH + Duration::from_secs(1_796_378_400)
+    })
 }
 
 async fn indexes(db: &Database) -> Vec<IndexModel> {

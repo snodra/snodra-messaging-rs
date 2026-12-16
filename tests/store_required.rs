@@ -192,7 +192,8 @@ async fn commands_and_queries_need_no_store() {
 }
 
 /// `start()` prepares the store's schema (MongoDB: its indexes, which create its collections),
-/// unless `store_init_schema` is false: then the library creates nothing.
+/// unless `store_init_schema` is false: then the library creates nothing and checks the indexes,
+/// failing naming the ones missing.
 #[tokio::test]
 async fn start_prepares_the_store_schema_unless_turned_off() {
     require_docker!();
@@ -208,11 +209,10 @@ async fn start_prepares_the_store_schema_unless_turned_off() {
             .command_handler::<Shout, _, _>(|c, _| async move { Ok(c.text) })
             .start()
             .await
-            .unwrap()
     };
 
     let uri = mongo.uri_for("prepared");
-    let app = start(uri.clone(), true).await;
+    let app = start(uri.clone(), true).await.unwrap();
     let db = support::mongo_db(&uri).await;
     let mut names = db.list_collection_names().await.unwrap();
     names.sort();
@@ -244,25 +244,32 @@ async fn start_prepares_the_store_schema_unless_turned_off() {
     app.shutdown().await;
 
     let uri = mongo.uri_for("unprepared");
-    let app = start(uri.clone(), false).await;
+    let refused = match start(uri.clone(), false).await {
+        Ok(_) => panic!("started without its indexes"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        refused.contains("outbox index sentAt_1_createdAt_1_seq_1 is missing"),
+        "{refused}"
+    );
     let names = support::mongo_db(&uri)
         .await
         .list_collection_names()
         .await
         .unwrap();
     assert!(names.is_empty(), "{names:?}");
-    app.shutdown().await;
 }
 
 /// A builder with a MongoDB store that is never reached and no event store.
 async fn builder_without_event_store(hub: &str) -> SnodraMessagingBuilder {
     let mut config = Config::new("event-store-required", hub);
     config.outbox_enabled = false;
+    // The store is never reached: no schema to prepare or check.
     config.store_init_schema = false;
     SnodraMessaging::builder(config)
         .await
         .unwrap()
-        .store(support::mongo_store_unreached().await)
+        .store(support::mongo_store_unreached_unchecked().await)
 }
 
 #[tokio::test]
