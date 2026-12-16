@@ -161,7 +161,7 @@ impl EventStore for Log {
         self.inner.admin(spec)
     }
 
-    fn compare(&self, a: &str, b: &str) -> Ordering {
+    fn compare(&self, a: &str, b: &str) -> Result<Ordering, EventStoreError> {
         self.inner.compare(a, b)
     }
 

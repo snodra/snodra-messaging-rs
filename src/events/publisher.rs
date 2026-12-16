@@ -448,8 +448,8 @@ mod tests {
         ) -> Result<Box<dyn crate::event_store::SubscriptionAdmin>, EventStoreError> {
             unreachable!()
         }
-        fn compare(&self, a: &str, b: &str) -> std::cmp::Ordering {
-            a.cmp(b)
+        fn compare(&self, a: &str, b: &str) -> Result<std::cmp::Ordering, EventStoreError> {
+            Ok(a.cmp(b))
         }
     }
 

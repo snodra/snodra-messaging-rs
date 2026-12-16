@@ -48,7 +48,8 @@ pub use browse::EventBrowser;
 pub use subscription::{FIRST_ASSIGNMENT_WITHIN, Subscription};
 pub use types::{
     Capability, Delivery, EventStoreError, MAX_POSITION_BYTES, MAX_SEGMENT_BYTES, OutgoingEvent,
-    SegmentStatus, SubscriptionEvent, SubscriptionSpec, dead_letter_source, headers, segment_order,
+    SegmentStatus, SubscriptionEvent, SubscriptionSpec, compare_offsets, dead_letter_source,
+    decimal_position, headers, offset_position, segment_order,
 };
 
 /// An event-store add-on.
@@ -86,8 +87,10 @@ pub trait EventStore: Send + Sync {
     fn admin(&self, spec: &SubscriptionSpec)
     -> Result<Box<dyn SubscriptionAdmin>, EventStoreError>;
 
-    /// The order of two positions `a` and `b` of one segment.
-    fn compare(&self, a: &str, b: &str) -> Ordering;
+    /// The order of two positions `a` and `b` of one segment; [`EventStoreError::Invalid`] for a
+    /// position the add-on cannot read (never ordered by a fallback). The core takes an invalid
+    /// answer as "order unknown".
+    fn compare(&self, a: &str, b: &str) -> Result<Ordering, EventStoreError>;
 
     /// Its event browser: `Some` exactly when it declares [`Capability::Browse`]. Never
     /// blocking, never connecting (the browser connects on its first call).

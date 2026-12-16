@@ -222,11 +222,13 @@ async fn misuse_is_an_error_not_a_panic() {
             "redeliver {segment} {position}"
         );
     }
-    assert_eq!(
-        events.compare("x", "10"),
-        std::cmp::Ordering::Greater,
-        "no panic"
-    );
+    for bad in ["x", "007", "+1", ""] {
+        assert!(
+            matches!(events.compare(bad, "10"), Err(EventStoreError::Invalid(_))),
+            "{bad}: invalid, never ordered by a fallback"
+        );
+    }
+    assert_eq!(events.compare("9", "10"), Ok(std::cmp::Ordering::Less));
     sub.close().await;
     let admin = events.admin(&spec("p")).expect("admin");
     let elsewhere = snodra_messaging::event_store::ReplayRange {

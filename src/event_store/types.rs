@@ -44,6 +44,32 @@ pub const MAX_SEGMENT_BYTES: usize = 128;
 /// The most bytes of a position (hub.proto bounds: a longer one reads as unknown on the hub).
 pub const MAX_POSITION_BYTES: usize = 128;
 
+/// `text` as the canonical decimal position every official event store uses: ASCII digits only,
+/// no sign, no leading zero (`0` itself excepted), at most 2^63-1, so one position has exactly
+/// one text (`"007"` and `"+5"` are never read as `7` and `5`). `None` otherwise.
+pub fn decimal_position(text: &str) -> Option<i64> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse::<i64>().ok()).flatten()
+}
+
+/// [`decimal_position`], else [`EventStoreError::Invalid`] saying what an offset is.
+pub fn offset_position(text: &str) -> Result<i64, EventStoreError> {
+    decimal_position(text).ok_or_else(|| {
+        EventStoreError::Invalid(format!(
+            "position \"{text}\" is not an offset (a decimal number from 0 to {}, no leading zero)",
+            i64::MAX
+        ))
+    })
+}
+
+/// The order of two canonical decimal positions of one segment; `Invalid` when either is not one
+/// (never ordered by a fallback).
+pub fn compare_offsets(a: &str, b: &str) -> Result<Ordering, EventStoreError> {
+    Ok(offset_position(a)?.cmp(&offset_position(b)?))
+}
+
 /// The order segments are listed in (the hub's): names of ASCII digits only by their value (any
 /// length, no overflow; equal values by their text), before every other name, which go by their
 /// bytes.

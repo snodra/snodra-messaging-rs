@@ -328,7 +328,7 @@ impl ProcessorRunner {
         let mut until: HashMap<String, String> = HashMap::new();
         for r in &mine {
             match until.get(&r.segment) {
-                Some(at) if events.compare(at, &r.until) != Order::Less => {}
+                Some(at) if events.compare(at, &r.until).is_ok_and(|o| o != Order::Less) => {}
                 _ => {
                     until.insert(r.segment.clone(), r.until.clone());
                 }
@@ -654,7 +654,9 @@ impl ProcessorRunner {
             .map_err(|e| Refusal::failed(&e))?
             .replay;
         let events = Arc::clone(&self.settings.events);
-        let compare = |a: &str, b: &str| events.compare(a, b);
+        // A position the event store cannot read has no order: equal, so it neither opens nor
+        // extends a range.
+        let compare = |a: &str, b: &str| events.compare(a, b).unwrap_or(Order::Equal);
         let ranges = replaying(&plan, &target, &open, &compare);
         let mut done = Changed::default();
         if !ranges.is_empty() {

@@ -267,7 +267,7 @@ pub async fn same_key_arrives_in_publish_order(kit: &EventStoreKit<'_>) {
         if let Some(before) = last.insert(&d.segment, &d.position) {
             assert_eq!(
                 events.compare(before, &d.position),
-                std::cmp::Ordering::Less,
+                Ok(std::cmp::Ordering::Less),
                 "segment {}: {before} before {}",
                 d.segment,
                 d.position
@@ -710,7 +710,7 @@ pub async fn replay_from_earliest_redelivers_history(kit: &EventStoreKit<'_>) {
         tokio::time::sleep(SLICE).await;
     }
 
-    let before = |a: &str, b: &str| events.compare(a, b) == std::cmp::Ordering::Less;
+    let before = |a: &str, b: &str| events.compare(a, b) == Ok(std::cmp::Ordering::Less);
     let earliest = admin
         .plan(ResetTarget::Earliest)
         .await
@@ -1150,8 +1150,10 @@ pub async fn search_finds_by_type_key_and_correlation(kit: &EventStoreKit<'_>) {
         .find(|s| s.segment == first.segment)
         .unwrap_or_else(|| panic!("segment {} listed: {:?}", first.segment, mine.segments));
     assert!(
-        events.compare(&bounds.first, &first.position) != std::cmp::Ordering::Greater
-            && events.compare(&first.position, &bounds.head) == std::cmp::Ordering::Less,
+        events
+            .compare(&bounds.first, &first.position)
+            .is_ok_and(|o| o != std::cmp::Ordering::Greater)
+            && events.compare(&first.position, &bounds.head) == Ok(std::cmp::Ordering::Less),
         "segment {} holds {} ({bounds:?})",
         first.segment,
         first.position

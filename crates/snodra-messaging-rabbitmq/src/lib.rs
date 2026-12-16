@@ -338,21 +338,12 @@ impl EventStore for RabbitEventStore {
 
     /// Offsets by value; text that is not an offset after any that is (and by text among
     /// themselves).
-    fn compare(&self, a: &str, b: &str) -> Ordering {
-        compare(a, b)
+    fn compare(&self, a: &str, b: &str) -> Result<Ordering, EventStoreError> {
+        snodra_messaging::event_store::compare_offsets(a, b)
     }
 
     fn browser(&self) -> Option<Arc<dyn EventBrowser>> {
         Some(Arc::clone(&self.browser) as Arc<dyn EventBrowser>)
-    }
-}
-
-fn compare(a: &str, b: &str) -> Ordering {
-    match (a.parse::<u64>(), b.parse::<u64>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        (Ok(_), Err(_)) => Ordering::Less,
-        (Err(_), Ok(_)) => Ordering::Greater,
-        (Err(_), Err(_)) => a.cmp(b),
     }
 }
 
@@ -361,12 +352,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offsets_compare_by_value() {
-        assert_eq!(compare("9", "10"), Ordering::Less);
-        assert_eq!(compare("10", "9"), Ordering::Greater);
-        assert_eq!(compare("7", "7"), Ordering::Equal);
-        assert_eq!(compare("7", "x"), Ordering::Less);
-        assert_eq!(compare("x", "7"), Ordering::Greater);
+    fn offsets_compare_by_value_and_any_other_text_is_invalid() {
+        let store = RabbitEventStore::new(RabbitConfig::new("127.0.0.1:1")).unwrap();
+        assert_eq!(store.compare("9", "10"), Ok(Ordering::Less));
+        assert_eq!(store.compare("10", "9"), Ok(Ordering::Greater));
+        assert_eq!(store.compare("7", "7"), Ok(Ordering::Equal));
+        assert_eq!(
+            store.compare("9223372036854775807", "0"),
+            Ok(Ordering::Greater)
+        );
+        // B15: above 2^63-1, a sign or a leading zero is invalid, never ordered by its text.
+        for bad in [
+            "x",
+            "007",
+            "+5",
+            "-1",
+            "",
+            "9223372036854775808",
+            "18446744073709551615",
+        ] {
+            assert!(
+                matches!(store.compare("7", bad), Err(EventStoreError::Invalid(_))),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -124,7 +124,9 @@ impl ProcessorMonitor {
             source: spec.source.clone(),
             event_store: cut_bytes(events.name(), MAX_EVENT_STORE_BYTES),
             capabilities,
-            compare: Arc::new(move |a, b| store.compare(a, b)),
+            // An order the event store cannot tell is no order: a range it cannot place is not
+            // taken as passed.
+            compare: Arc::new(move |a, b| store.compare(a, b).unwrap_or(Order::Less)),
             mode,
             event_types,
             state: Mutex::new(State::default()),
@@ -482,8 +484,8 @@ pub(crate) mod tests {
         ) -> Result<Box<dyn SubscriptionAdmin>, EventStoreError> {
             unreachable!()
         }
-        fn compare(&self, a: &str, b: &str) -> Order {
-            a.parse::<i64>().unwrap().cmp(&b.parse::<i64>().unwrap())
+        fn compare(&self, a: &str, b: &str) -> Result<Order, EventStoreError> {
+            Ok(a.parse::<i64>().unwrap().cmp(&b.parse::<i64>().unwrap()))
         }
     }
 

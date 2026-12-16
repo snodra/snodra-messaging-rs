@@ -372,9 +372,13 @@ impl EventStore for MemoryEventStore {
         }))
     }
 
-    /// Positions by value (they are decimal indexes); anything else after them, by its bytes.
-    fn compare(&self, a: &str, b: &str) -> Ordering {
-        segment_order(a, b)
+    /// Positions by value (they are decimal indexes); anything else is invalid.
+    fn compare(&self, a: &str, b: &str) -> Result<Ordering, EventStoreError> {
+        let read = |p: &str| {
+            parse_index(p)
+                .ok_or_else(|| EventStoreError::Invalid(format!("{} is not a position", shown(p))))
+        };
+        Ok(read(a)?.cmp(&read(b)?))
     }
 
     fn browser(&self) -> Option<Arc<dyn EventBrowser>> {

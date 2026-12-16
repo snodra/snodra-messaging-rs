@@ -231,8 +231,14 @@ impl ConsumerControl {
         self.replay.lock().unwrap().iter().any(|r| {
             r.source == source
                 && r.segment == segment
-                && self.events.compare(&r.from, position) != Order::Greater
-                && self.events.compare(position, &r.until) == Order::Less
+                && self
+                    .events
+                    .compare(&r.from, position)
+                    .is_ok_and(|o| o != Order::Greater)
+                && self
+                    .events
+                    .compare(position, &r.until)
+                    .is_ok_and(|o| o == Order::Less)
         })
     }
 }
@@ -1249,8 +1255,8 @@ mod tests {
         ) -> Result<Box<dyn crate::event_store::SubscriptionAdmin>, EventStoreError> {
             Err(EventStoreError::Unsupported(Capability::Replay))
         }
-        fn compare(&self, a: &str, b: &str) -> Order {
-            a.cmp(b)
+        fn compare(&self, a: &str, b: &str) -> Result<Order, EventStoreError> {
+            Ok(a.cmp(b))
         }
     }
 
