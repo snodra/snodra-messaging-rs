@@ -349,13 +349,13 @@ impl TokenProvider {
         if let Some(path) = &settings.ca_file {
             let pem = std::fs::read(path).map_err(|e| {
                 MessagingError::InvalidMessage(format!(
-                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA) '{}' cannot be read: {e}",
+                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA_FILE) '{}' cannot be read: {e}",
                     path.display()
                 ))
             })?;
             let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| {
                 MessagingError::InvalidMessage(format!(
-                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA) '{}' holds no usable certificate: {e}",
+                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA_FILE) '{}' holds no usable certificate: {e}",
                     path.display()
                 ))
             })?;

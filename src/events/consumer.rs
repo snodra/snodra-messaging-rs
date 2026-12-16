@@ -175,7 +175,7 @@ pub struct ProcessorSettings {
     pub subscription: SubscriptionSpec,
     /// The event store the processor reads (and its dead letters go to in mode `event-store`).
     pub events: Arc<dyn EventStore>,
-    /// Handler invocations per record in all (`SNODRA_CONSUMER_MAX_ATTEMPTS`), at least 1.
+    /// Handler invocations per record in all (`SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS`), at least 1.
     pub max_attempts: u32,
     /// Between two invocations.
     pub backoff: Duration,

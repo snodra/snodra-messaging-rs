@@ -98,7 +98,7 @@ small service.
 Each failure stops the startup with a message naming what is supported.
 
 **Pool size.** Every open transaction holds one connection until it ends: each handler running in its transaction (up
-to `SNODRA_MAX_CONCURRENT_HANDLERS` hub handlers, plus each event processor's handler and the saga runtime's attempts),
+to `SNODRA_SERVER_MAX_CONCURRENT_HANDLERS` hub handlers, plus each event processor's handler and the saga runtime's attempts),
 and each store call that commits on its own takes a second one while it runs, sometimes from inside such a transaction
 (a dead letter, the outbox relay's claim, a lease). Size the pool to the transactions that can be open together plus
 one at least (plus the service's own use of the pool). A smaller pool does not fail: a call waits for a free connection

@@ -270,7 +270,7 @@ async fn an_invalid_processor_name_fails_the_start_naming_the_handler() {
 }
 
 /// The admin API serves the processors that have handlers here, whether or not the consumer runs
-/// on this instance (an admin-only deployment with `SNODRA_CONSUMER_ENABLED=false`).
+/// on this instance (an admin-only deployment with `SNODRA_EVENTS_CONSUMER_ENABLED=false`).
 #[tokio::test]
 async fn the_admin_api_knows_the_processors_without_a_running_consumer() {
     require_docker!();

@@ -356,7 +356,7 @@ async fn plain_text_against_the_tls_hub_fails_cleanly() {
     // Not a hang: the hint is logged within a few seconds. The first failure can be a refused
     // connect (the host-mapped port not forwarding yet) that carries no hint, so wait for the
     // hint itself, not for the first "hub stream closed".
-    while !captured.text().contains("SNODRA_SERVER_TLS=true") {
+    while !captured.text().contains("SNODRA_SERVER_TLS_ENABLED=true") {
         assert!(
             started.elapsed() < Duration::from_secs(15),
             "no hint logged: {}",

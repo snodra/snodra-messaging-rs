@@ -188,7 +188,7 @@ pub struct ExternalSources {
 impl ExternalSources {
     /// Checks every source ([`validate_source`], no two of one name); nothing connects before
     /// [`start`](Self::start). `max_attempts` invocations per record in all
-    /// (`SNODRA_CONSUMER_MAX_ATTEMPTS`), `backoff` between them.
+    /// (`SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS`), `backoff` between them.
     pub fn new(
         sources: Vec<SourceRegistration>,
         dispatcher: Arc<LocalEventDispatcher>,

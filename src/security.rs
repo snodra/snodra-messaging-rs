@@ -43,26 +43,26 @@ impl From<&str> for SecretString {
     }
 }
 
-/// TLS towards the hubs (`SNODRA_SERVER_TLS=true`), rustls with the platform's root certificates
+/// TLS towards the hubs (`SNODRA_SERVER_TLS_ENABLED=true`), rustls with the platform's root certificates
 /// unless `ca_file` names the CA to trust instead. Applies to every address form (a static list,
 /// `dns:///`). With `client_cert_file` and `client_key_file` the service also presents a client
 /// certificate (mutual TLS). Build `HubTls` with `..HubTls::default()`
 /// so the fields added later do not break you.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HubTls {
-    /// PEM file with the CA certificate(s) that sign the hub's certificate (`SNODRA_SERVER_TLS_CA`).
+    /// PEM file with the CA certificate(s) that sign the hub's certificate (`SNODRA_SERVER_TLS_CA_FILE`).
     /// `None`: the platform's root store. Re-read on every (re)connect.
     pub ca_file: Option<PathBuf>,
     /// The name the hub's certificate must carry and the SNI sent (`SNODRA_SERVER_TLS_SERVER_NAME`).
     /// `None`: the host of the address (for `dns:///name:port`, `name`, not the resolved IP).
     pub server_name: Option<String>,
-    /// PEM file with the client certificate chain, leaf first (`SNODRA_SERVER_TLS_CLIENT_CERT`). The
+    /// PEM file with the client certificate chain, leaf first (`SNODRA_SERVER_TLS_CLIENT_CERT_FILE`). The
     /// leaf carries exactly one URI SAN `snodra://service/<name>`, `<name>` being the service name.
     /// Both this and `client_key_file`, or neither. Re-read on every (re)connect and checked for
     /// a renewal every `certificate_check_interval` (3 s), see [`crate::hub::HubPool`]. Excludes a static hub
     /// token and OAuth2 ([`crate::Config::validate`]).
     pub client_cert_file: Option<PathBuf>,
-    /// PEM file with the private key of the client certificate (`SNODRA_SERVER_TLS_CLIENT_KEY`),
+    /// PEM file with the private key of the client certificate (`SNODRA_SERVER_TLS_CLIENT_KEY_FILE`),
     /// PKCS#8 (`BEGIN PRIVATE KEY`); EC and RSA PEM keys work as well without a promise.
     pub client_key_file: Option<PathBuf>,
 }
@@ -98,7 +98,7 @@ pub struct HubOAuth2 {
     /// The `scope` sent with the grant (`SNODRA_SERVER_OAUTH2_SCOPE`, space-separated as sent), if any.
     pub scope: Option<String>,
     /// PEM file with extra root certificates for an `https://` token endpoint
-    /// (`SNODRA_SERVER_OAUTH2_CA`), added to the platform roots. Not the hub CA (`HubTls.ca_file`).
+    /// (`SNODRA_SERVER_OAUTH2_CA_FILE`), added to the platform roots. Not the hub CA (`HubTls.ca_file`).
     pub ca_file: Option<PathBuf>,
 }
 

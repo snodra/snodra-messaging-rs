@@ -2,7 +2,7 @@
 //!
 //! A [`RetryPolicy`] is always in force as written: [`RetryPolicy::default()`] retries (3
 //! attempts, 100 ms doubling to 2 s) and [`RetryPolicy::NONE`] (one attempt) does not. Opting in
-//! happens one level up: `Config.hub_retry` / `SenderSettings.retry` are `None` (no retry) unless
+//! happens one level up: `Config.retry` / `SenderSettings.retry` are `None` (no retry) unless
 //! set, and `SendOptions.retry` sets a policy for one call (`Some(RetryPolicy::NONE)` switches a
 //! configured one off). A policy with `max_attempts == 0` is invalid.
 //!

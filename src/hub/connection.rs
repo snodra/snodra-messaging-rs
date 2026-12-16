@@ -2047,9 +2047,9 @@ fn is_rejection(code: Code) -> bool {
 /// The hub's message when it ends a certificate session at the certificate's notAfter.
 const CERTIFICATE_EXPIRED: &str = "certificate expired";
 
-const PLAIN_TEXT_HINT: &str = "the connection was dropped before the registration; a hub that serves TLS does that to plain text: set hub_tls / SNODRA_SERVER_TLS=true";
+const PLAIN_TEXT_HINT: &str = "the connection was dropped before the registration; a hub that serves TLS does that to plain text: set hub_tls / SNODRA_SERVER_TLS_ENABLED=true";
 
-const CLIENT_CERT_HINT: &str = "the connection was dropped before the registration; a hub that requires client certificates does that to a client that presents none: set hub_tls client_cert_file and client_key_file / SNODRA_SERVER_TLS_CLIENT_CERT and SNODRA_SERVER_TLS_CLIENT_KEY";
+const CLIENT_CERT_HINT: &str = "the connection was dropped before the registration; a hub that requires client certificates does that to a client that presents none: set hub_tls client_cert_file and client_key_file / SNODRA_SERVER_TLS_CLIENT_CERT_FILE and SNODRA_SERVER_TLS_CLIENT_KEY_FILE";
 
 /// What a connection that the peer drops before the registration most likely means.
 #[derive(Clone, Copy)]

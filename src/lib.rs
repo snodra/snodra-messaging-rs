@@ -17,6 +17,7 @@ pub mod app;
 pub mod codec;
 pub mod config;
 pub mod context;
+pub mod env;
 pub mod error;
 pub mod event_store;
 pub mod events;

@@ -277,7 +277,7 @@ async fn plain_text_against_a_tls_hub_fails_fast_and_says_to_enable_tls() {
     assert!(!conn.is_connected() || conn.handshake().is_none());
     assert!(hub.registers().await.is_empty());
     let log = captured.text();
-    assert!(log.contains("SNODRA_SERVER_TLS=true"), "{log}");
+    assert!(log.contains("SNODRA_SERVER_TLS_ENABLED=true"), "{log}");
     conn.shutdown().await;
     hub.stop();
 }
@@ -308,7 +308,7 @@ async fn the_tls_hint_is_logged_at_warn_once_whatever_the_attempt_number() {
     }
     // ... then a TLS-only hub comes up on that port: the first failure it causes is a later attempt.
     let hub = FakeHub::start_tls_on(port, &cert, &key).await;
-    let hint = |l: &String| l.contains("SNODRA_SERVER_TLS=true");
+    let hint = |l: &String| l.contains("SNODRA_SERVER_TLS_ENABLED=true");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !captured
         .lines()

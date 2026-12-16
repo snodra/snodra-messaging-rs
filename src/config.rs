@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::env;
 use crate::error::MessagingError;
 use crate::hub::HubTargets;
 use crate::retry::RetryPolicy;
@@ -97,7 +98,7 @@ pub struct Config {
     /// Request timeout sent as `timeout_ms` when a call sets none (`SendOptions.timeout` wins).
     /// `None` (default): the hub decides (its per-type override or its default, 5 s). It is also
     /// how long a call waits for a hub while none can take it (5 s when `None`).
-    pub hub_request_timeout: Option<Duration>,
+    pub request_timeout: Option<Duration>,
     /// Reconnect backoff floor; also where the backoff restarts once a connect reached the handshake.
     pub reconnect_backoff_min: Duration,
     /// Reconnect backoff ceiling (each wait is jittered by ±20 % and never exceeds it).
@@ -118,7 +119,7 @@ pub struct Config {
     /// Caller-side retry for transient failures: `None` (the default) is no retry, a policy is in
     /// force as written; `SendOptions.retry` wins per call. Its `max_attempts` must be at least 1
     /// and its multiplier a finite number >= 1 ([`Config::validate`]).
-    pub hub_retry: Option<RetryPolicy>,
+    pub retry: Option<RetryPolicy>,
     /// How long a streaming query handler waits for credit before ending its stream with
     /// `TIMEOUT` `no credit within <d>` and releasing its permits (a hub that forgot the stream
     /// would otherwise leave the handler task waiting for ever). Default 10 minutes, the hub's
@@ -142,10 +143,10 @@ pub struct Config {
     /// whitespace is trimmed; a file empty at startup is an error ([`Config::validate`]), one
     /// found empty at a reconnect keeps the last token read.
     pub hub_token_file: Option<PathBuf>,
-    /// TLS to the hubs (`SNODRA_SERVER_TLS=true`, with `SNODRA_SERVER_TLS_CA` and
-    /// `SNODRA_SERVER_TLS_SERVER_NAME`). `None` (the default): plain text, unless an address starts
-    /// with `https://` (then TLS with the platform roots). Needed when the hub sets
-    /// `SNODRA_SERVER_TLS_CERT`.
+    /// TLS to the hubs (`SNODRA_SERVER_TLS_ENABLED=true`, with `SNODRA_SERVER_TLS_CA_FILE` and
+    /// `SNODRA_SERVER_TLS_SERVER_NAME`; a client certificate turns it on too). `None` (the
+    /// default): plain text, unless an address starts with `https://` (then TLS with the
+    /// platform roots). Needed when the hub serves TLS.
     pub hub_tls: Option<HubTls>,
     /// Authenticate to the hubs with an OAuth2 client-credentials access token (JWT) instead of a
     /// static token (`SNODRA_SERVER_OAUTH2_TOKEN_URI` set makes it `Some`). One token
@@ -258,14 +259,14 @@ impl Config {
             hub_enabled: true,
             hub_always_route_through_hub: false,
             hub_status_interval: Duration::from_secs(5),
-            hub_request_timeout: None,
+            request_timeout: None,
             reconnect_backoff_min: Duration::from_millis(500),
             reconnect_backoff_max: Duration::from_secs(5),
             max_concurrent_handlers: 256,
             hub_load_factor: 100,
             hub_tags: HashMap::new(),
             hub_priorities: HashMap::new(),
-            hub_retry: None,
+            retry: None,
             hub_stream_credit_timeout: DEFAULT_STREAM_CREDIT_TIMEOUT,
             hub_max_subscriptions: crate::hub::DEFAULT_MAX_SUBSCRIPTIONS,
             hub_token: None,
@@ -355,103 +356,75 @@ impl Config {
         }
     }
 
-    /// `SNODRA_SERVICE_NAME` is required; `SNODRA_SERVER_ADDRESS` defaults to
-    /// `static://snodra-server:7000`. Optional:
-    /// `SNODRA_INSTANCE_ID`, `SNODRA_SERVER_ENABLED`, `SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB`, `SNODRA_EVENTS_SOURCE`, `SNODRA_JWKS_URL`, `SNODRA_ISSUER`, `SNODRA_SERVER_REQUEST_TIMEOUT_MS`,
-    /// `SNODRA_SERVER_STATUS_INTERVAL_MS`, `SNODRA_RECONNECT_BACKOFF_MIN_MS`,
-    /// `SNODRA_RECONNECT_BACKOFF_MAX_MS`,
-    /// `SNODRA_MAX_CONCURRENT_HANDLERS`, `SNODRA_CONSUMER_ENABLED`, `SNODRA_CONSUMER_MAX_ATTEMPTS`,
-    /// `SNODRA_EVENTS_DEAD_LETTER_MODE` (`collection`, `event-store` or `log`),
-    /// `SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`, `SNODRA_EVENTS_SUBSCRIPTION_PREFIX`,
-    /// `SNODRA_OUTBOX_ENABLED`, `SNODRA_OUTBOX_POLL_INTERVAL_MS`, `SNODRA_OUTBOX_BATCH_SIZE`,
-    /// `SNODRA_OUTBOX_MAX_ATTEMPTS`, `SNODRA_OUTBOX_LEASE_MS`, `SNODRA_OUTBOX_RETENTION_MS`,
-    /// `SNODRA_IDEMPOTENCY_RETENTION_MS`, `SNODRA_STORE_INIT_SCHEMA`,
-    /// `SNODRA_FORWARD_JWT`, `SNODRA_SERVER_LOAD_FACTOR`,
-    /// `SNODRA_SERVER_TAGS` (`k=v,k=v`), `SNODRA_SERVER_PRIORITIES` (`type=n,type=n`),
-    /// `SNODRA_SERVER_RETRY_ENABLED`, `SNODRA_SERVER_RETRY_MAX_ATTEMPTS`,
-    /// `SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS`, `SNODRA_SERVER_RETRY_MULTIPLIER`,
-    /// `SNODRA_SERVER_RETRY_MAX_BACKOFF_MS`, `SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS`,
-    /// `SNODRA_SERVER_TOKEN`, `SNODRA_SERVER_TOKEN_FILE`, `SNODRA_SERVER_TLS` (`true` turns TLS on),
-    /// `SNODRA_SERVER_TLS_CA`, `SNODRA_SERVER_TLS_SERVER_NAME` (both need `SNODRA_SERVER_TLS=true`),
-    /// `SNODRA_SERVER_TLS_CLIENT_CERT` and `SNODRA_SERVER_TLS_CLIENT_KEY` (a client certificate for
-    /// mutual TLS, both or neither; they turn TLS on and exclude a hub token and OAuth2),
-    /// `SNODRA_SERVER_MAX_SUBSCRIPTIONS`, `SNODRA_SERVER_OAUTH2_TOKEN_URI` (turns JWT
-    /// authentication on; then `SNODRA_SERVER_OAUTH2_CLIENT_SECRET` or
-    /// `SNODRA_SERVER_OAUTH2_CLIENT_SECRET_FILE` is needed, and `SNODRA_SERVER_OAUTH2_CLIENT_ID`
-    /// defaults to the service name), `SNODRA_SERVER_OAUTH2_SCOPE`,
-    /// `SNODRA_SERVER_OAUTH2_CA`; the saga settings `SNODRA_SAGAS_ENABLED`,
-    /// `SNODRA_SAGAS_MAX_ATTEMPTS`, `SNODRA_SAGAS_ENDED_RETENTION_MS`,
-    /// `SNODRA_SAGAS_DISPATCH_RETENTION_MS`, `SNODRA_SAGAS_FAILED_RETENTION_MS`,
-    /// `SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS`,
-    /// `SNODRA_SAGAS_RELAY_LEASE_MS`, `SNODRA_SAGAS_RELAY_MAX_ATTEMPTS`,
-    /// `SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS`, `SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS`,
-    /// `SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS`, `SNODRA_DEADLINES_POLL_INTERVAL_MS`,
-    /// `SNODRA_DEADLINES_LEASE_MS`,
-    /// `SNODRA_DEADLINES_RETENTION_MS`, `SNODRA_EXTERNAL_CALLS_LEASE_MS`,
-    /// `SNODRA_EXTERNAL_CALLS_RETENTION_MS`.
-    /// `SNODRA_SERVER_RETRY_ENABLED=true` sets `hub_retry` to the
-    /// policy the other `SNODRA_SERVER_RETRY_*` variables describe (defaults: 3 attempts, 100 ms
-    /// doubling to 2 s); those are validated whether or not retry is enabled.
-    /// A removed setting still set (`SNODRA_KAFKA_TOPIC`, `SNODRA_KAFKA_DEAD_LETTER_MODE`,
-    /// `SNODRA_KAFKA_DEAD_LETTER_RETENTION_MS`) is an error naming every one and its replacement,
-    /// and so is the old dead-letter mode `topic` (now `event-store`).
+    /// Reads every core variable of the shared table
+    /// (<https://snodra.damoreira.com/docs/library-authors/configuration/>), the same names,
+    /// values and defaults as every Snodra library: `SNODRA_SERVICE_NAME` is required,
+    /// `SNODRA_SERVER_ADDRESS` defaults to `static://snodra-server:7000`, and every other one is
+    /// optional. A blank variable is unset; a boolean is `true`/`false`, `on`/`off`, `yes`/`no`
+    /// or `1`/`0` in any case; a duration is `<NAME>_MS` (whole milliseconds) or its unit form
+    /// `<NAME>` (`200ms`, `5s`, `2m`, `1h`, `7d`), never both. `SNODRA_SERVER_RETRY_ENABLED=true`
+    /// sets [`retry`](Self::retry) to the policy the other `SNODRA_SERVER_RETRY_*` variables
+    /// describe (defaults: 3 attempts, 100 ms doubling to 2 s); those are validated whether or
+    /// not retry is enabled.
+    ///
+    /// Refused, one message naming every problem: an old name ([`OLD_NAMES`]) set, alone or
+    /// with its new name; a duration set in both forms, even to one value; the dead-letter mode
+    /// `topic` (now `event-store`); a value that does not parse; and what
+    /// [`validate`](Self::validate) refuses.
     pub fn from_env() -> Result<Config, MessagingError> {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
     /// [`Config::from_env`] over an arbitrary variable lookup (hermetic in tests).
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, MessagingError> {
-        removed_settings(&lookup)?;
-        let required = |name: &str| {
-            lookup(name)
-                .filter(|v| !v.trim().is_empty())
-                .ok_or_else(|| MessagingError::InvalidMessage(format!("{name} is required")))
-        };
-        let optional = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
+        let lookup: &dyn Fn(&str) -> Option<String> = &lookup;
+        let invalid = MessagingError::InvalidMessage;
+        env::refuse_old_names(lookup, &OLD_NAMES).map_err(invalid)?;
+        let optional = |name: &str| env::value(lookup, name);
+        let flag = |name: &str| env::read_flag(lookup, name).map_err(invalid);
+        let number = |name: &str| env::read_number(lookup, name).map_err(invalid);
+        let duration = |name: &str| env::read_duration(lookup, name).map_err(invalid);
         let mut c = Config::new(
-            &required("SNODRA_SERVICE_NAME")?,
+            &optional("SNODRA_SERVICE_NAME").ok_or_else(|| {
+                MessagingError::InvalidMessage("SNODRA_SERVICE_NAME is required".into())
+            })?,
             &optional("SNODRA_SERVER_ADDRESS")
                 .unwrap_or_else(|| "static://snodra-server:7000".into()),
         );
         if let Some(id) = optional("SNODRA_INSTANCE_ID") {
             c.instance_id = id;
         }
-        if let Some(v) = optional("SNODRA_SERVER_ENABLED") {
-            c.hub_enabled = flag("SNODRA_SERVER_ENABLED", &v)?;
+        if let Some(v) = flag("SNODRA_SERVER_ENABLED")? {
+            c.hub_enabled = v;
         }
-        if let Some(v) = optional("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB") {
-            c.hub_always_route_through_hub = flag("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", &v)?;
+        if let Some(v) = flag("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB")? {
+            c.hub_always_route_through_hub = v;
         }
         if let Some(t) = optional("SNODRA_EVENTS_SOURCE") {
             c.events_source = t;
         }
-        c.events_subscription_prefix =
-            optional("SNODRA_EVENTS_SUBSCRIPTION_PREFIX").map(|v| v.trim().to_string());
+        c.events_subscription_prefix = optional("SNODRA_EVENTS_SUBSCRIPTION_PREFIX");
         if let Some(v) = optional("SNODRA_SECURITY_ROLES_CLAIM") {
             c.security_roles_claim = v;
         }
         c.jwks_url = optional("SNODRA_JWKS_URL");
         c.issuer = optional("SNODRA_ISSUER");
-        if let Some(v) = optional("SNODRA_SERVER_REQUEST_TIMEOUT_MS") {
-            // 0 means "not chosen", like leaving it unset (the hub decides).
-            c.hub_request_timeout =
-                Some(millis("SNODRA_SERVER_REQUEST_TIMEOUT_MS", &v)?).filter(|d| !d.is_zero());
+        // 0 means "not chosen", like leaving it unset (the hub decides).
+        c.request_timeout = duration("SNODRA_SERVER_REQUEST_TIMEOUT_MS")?.filter(|d| !d.is_zero());
+        if let Some(v) = duration("SNODRA_SERVER_STATUS_INTERVAL_MS")? {
+            c.hub_status_interval = v;
         }
-        if let Some(v) = optional("SNODRA_SERVER_STATUS_INTERVAL_MS") {
-            c.hub_status_interval = millis("SNODRA_SERVER_STATUS_INTERVAL_MS", &v)?;
+        if let Some(v) = duration("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS")? {
+            c.reconnect_backoff_min = v;
         }
-        if let Some(v) = optional("SNODRA_RECONNECT_BACKOFF_MIN_MS") {
-            c.reconnect_backoff_min = millis("SNODRA_RECONNECT_BACKOFF_MIN_MS", &v)?;
+        if let Some(v) = duration("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS")? {
+            c.reconnect_backoff_max = v;
         }
-        if let Some(v) = optional("SNODRA_RECONNECT_BACKOFF_MAX_MS") {
-            c.reconnect_backoff_max = millis("SNODRA_RECONNECT_BACKOFF_MAX_MS", &v)?;
+        if let Some(v) = number("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS")? {
+            c.max_concurrent_handlers = usize::try_from(v).unwrap_or(usize::MAX);
         }
-        if let Some(v) = optional("SNODRA_MAX_CONCURRENT_HANDLERS") {
-            c.max_concurrent_handlers = number("SNODRA_MAX_CONCURRENT_HANDLERS", &v)? as usize;
-        }
-        if let Some(v) = optional("SNODRA_SERVER_LOAD_FACTOR") {
-            c.hub_load_factor =
-                number("SNODRA_SERVER_LOAD_FACTOR", &v)?.min(u32::MAX as u64) as u32;
+        if let Some(v) = number("SNODRA_SERVER_LOAD_FACTOR")? {
+            c.hub_load_factor = v.min(u32::MAX as u64) as u32;
         }
         if let Some(v) = optional("SNODRA_SERVER_TAGS") {
             c.hub_tags = pairs("SNODRA_SERVER_TAGS", &v, |s| Some(s.to_string()))?;
@@ -459,27 +432,21 @@ impl Config {
         if let Some(v) = optional("SNODRA_SERVER_PRIORITIES") {
             c.hub_priorities = pairs("SNODRA_SERVER_PRIORITIES", &v, |s| s.parse::<i32>().ok())?;
         }
-        let retry_enabled = match optional("SNODRA_SERVER_RETRY_ENABLED") {
-            Some(v) => flag("SNODRA_SERVER_RETRY_ENABLED", &v)?,
-            None => false,
-        };
+        let retry_enabled = flag("SNODRA_SERVER_RETRY_ENABLED")?.unwrap_or(false);
         let mut retry = RetryPolicy::default();
-        if let Some(v) = optional("SNODRA_SERVER_RETRY_MAX_ATTEMPTS") {
-            retry.max_attempts = Some(number("SNODRA_SERVER_RETRY_MAX_ATTEMPTS", &v)?)
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| {
-                    MessagingError::InvalidMessage(format!(
-                        "SNODRA_SERVER_RETRY_MAX_ATTEMPTS must be at least 1 (1 = no retry), got '{v}'"
-                    ))
-                })?
-                .min(u32::MAX as u64) as u32;
+        if let Some(n) = number("SNODRA_SERVER_RETRY_MAX_ATTEMPTS")? {
+            retry.max_attempts = Some(n).filter(|&n| n >= 1).ok_or_else(|| {
+                MessagingError::InvalidMessage(format!(
+                    "SNODRA_SERVER_RETRY_MAX_ATTEMPTS must be at least 1 (1 = no retry), got '{n}'"
+                ))
+            })?
+            .min(u32::MAX as u64) as u32;
         }
-        if let Some(v) = optional("SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS") {
-            retry.initial_backoff = millis("SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS", &v)?;
+        if let Some(v) = duration("SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS")? {
+            retry.initial_backoff = v;
         }
         if let Some(v) = optional("SNODRA_SERVER_RETRY_MULTIPLIER") {
             retry.multiplier = v
-                .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|m| m.is_finite() && *m >= 1.0)
@@ -489,35 +456,31 @@ impl Config {
                     ))
                 })?;
         }
-        if let Some(v) = optional("SNODRA_SERVER_RETRY_MAX_BACKOFF_MS") {
-            retry.max_backoff = millis("SNODRA_SERVER_RETRY_MAX_BACKOFF_MS", &v)?;
+        if let Some(v) = duration("SNODRA_SERVER_RETRY_MAX_BACKOFF_MS")? {
+            retry.max_backoff = v;
         }
         retry.validate()?;
-        c.hub_retry = retry_enabled.then_some(retry);
-        if let Some(v) = optional("SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS") {
-            c.hub_stream_credit_timeout = millis("SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS", &v)?;
+        c.retry = retry_enabled.then_some(retry);
+        if let Some(v) = duration("SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS")? {
+            c.hub_stream_credit_timeout = v;
         }
-        if let Some(v) = optional("SNODRA_SERVER_MAX_SUBSCRIPTIONS") {
-            c.hub_max_subscriptions = number("SNODRA_SERVER_MAX_SUBSCRIPTIONS", &v)? as usize;
+        if let Some(v) = number("SNODRA_SERVER_MAX_SUBSCRIPTIONS")? {
+            c.hub_max_subscriptions = usize::try_from(v).unwrap_or(usize::MAX);
         }
-        c.hub_token = optional("SNODRA_SERVER_TOKEN").map(|v| SecretString::new(v.trim()));
-        c.hub_token_file = optional("SNODRA_SERVER_TOKEN_FILE").map(|v| PathBuf::from(v.trim()));
-        let tls_flag = match optional("SNODRA_SERVER_TLS") {
-            Some(v) => Some(flag("SNODRA_SERVER_TLS", &v)?),
-            None => None,
-        };
-        let tls_ca = optional("SNODRA_SERVER_TLS_CA").map(|v| PathBuf::from(v.trim()));
-        let tls_name = optional("SNODRA_SERVER_TLS_SERVER_NAME").map(|v| v.trim().to_string());
-        let client_cert =
-            optional("SNODRA_SERVER_TLS_CLIENT_CERT").map(|v| PathBuf::from(v.trim()));
-        let client_key = optional("SNODRA_SERVER_TLS_CLIENT_KEY").map(|v| PathBuf::from(v.trim()));
+        c.hub_token = optional("SNODRA_SERVER_TOKEN").map(|v| SecretString::new(&v));
+        c.hub_token_file = optional("SNODRA_SERVER_TOKEN_FILE").map(PathBuf::from);
+        let tls_flag = flag("SNODRA_SERVER_TLS_ENABLED")?;
+        let tls_ca = optional("SNODRA_SERVER_TLS_CA_FILE").map(PathBuf::from);
+        let tls_name = optional("SNODRA_SERVER_TLS_SERVER_NAME");
+        let client_cert = optional("SNODRA_SERVER_TLS_CLIENT_CERT_FILE").map(PathBuf::from);
+        let client_key = optional("SNODRA_SERVER_TLS_CLIENT_KEY_FILE").map(PathBuf::from);
         let client_certificate = client_cert.is_some() || client_key.is_some();
         if client_certificate && tls_flag == Some(false) {
             return Err(MessagingError::InvalidMessage(
-                "SNODRA_SERVER_TLS_CLIENT_CERT and SNODRA_SERVER_TLS_CLIENT_KEY need TLS, but SNODRA_SERVER_TLS=false".into(),
+                "SNODRA_SERVER_TLS_CLIENT_CERT_FILE and SNODRA_SERVER_TLS_CLIENT_KEY_FILE need TLS, but SNODRA_SERVER_TLS_ENABLED=false".into(),
             ));
         }
-        // A client certificate implies TLS, as SNODRA_SERVER_TLS=true does.
+        // A client certificate implies TLS, as SNODRA_SERVER_TLS_ENABLED=true does.
         if tls_flag.unwrap_or(false) || client_certificate {
             c.hub_tls = Some(HubTls {
                 ca_file: tls_ca,
@@ -527,25 +490,23 @@ impl Config {
             });
         } else if tls_ca.is_some() || tls_name.is_some() {
             return Err(MessagingError::InvalidMessage(
-                "SNODRA_SERVER_TLS_CA and SNODRA_SERVER_TLS_SERVER_NAME need SNODRA_SERVER_TLS=true".into(),
+                "SNODRA_SERVER_TLS_CA_FILE and SNODRA_SERVER_TLS_SERVER_NAME need SNODRA_SERVER_TLS_ENABLED=true".into(),
             ));
         }
         let oauth2_secret = optional("SNODRA_SERVER_OAUTH2_CLIENT_SECRET");
         let oauth2_secret_file = optional("SNODRA_SERVER_OAUTH2_CLIENT_SECRET_FILE");
         let oauth2_client_id = optional("SNODRA_SERVER_OAUTH2_CLIENT_ID");
         let oauth2_scope = optional("SNODRA_SERVER_OAUTH2_SCOPE");
-        let oauth2_ca = optional("SNODRA_SERVER_OAUTH2_CA");
+        let oauth2_ca = optional("SNODRA_SERVER_OAUTH2_CA_FILE");
         match optional("SNODRA_SERVER_OAUTH2_TOKEN_URI") {
             Some(uri) => {
                 c.hub_oauth2 = Some(HubOAuth2 {
-                    token_uri: uri.trim().to_string(),
-                    client_id: oauth2_client_id
-                        .map(|v| v.trim().to_string())
-                        .unwrap_or_else(|| c.service_name.clone()),
-                    client_secret: oauth2_secret.map(|v| SecretString::new(v.trim())),
-                    client_secret_file: oauth2_secret_file.map(|v| PathBuf::from(v.trim())),
-                    scope: oauth2_scope.map(|v| v.trim().to_string()),
-                    ca_file: oauth2_ca.map(|v| PathBuf::from(v.trim())),
+                    token_uri: uri,
+                    client_id: oauth2_client_id.unwrap_or_else(|| c.service_name.clone()),
+                    client_secret: oauth2_secret.map(|v| SecretString::new(&v)),
+                    client_secret_file: oauth2_secret_file.map(PathBuf::from),
+                    scope: oauth2_scope,
+                    ca_file: oauth2_ca.map(PathBuf::from),
                 });
             }
             None if oauth2_secret.is_some()
@@ -561,55 +522,52 @@ impl Config {
             }
             None => {}
         }
-        if let Some(v) = optional("SNODRA_CONSUMER_ENABLED") {
-            c.consumer_enabled = flag("SNODRA_CONSUMER_ENABLED", &v)?;
+        if let Some(v) = flag("SNODRA_EVENTS_CONSUMER_ENABLED")? {
+            c.consumer_enabled = v;
         }
-        if let Some(v) = optional("SNODRA_CONSUMER_MAX_ATTEMPTS") {
-            c.consumer_max_attempts = number("SNODRA_CONSUMER_MAX_ATTEMPTS", &v)? as u32;
+        if let Some(v) = number("SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS")? {
+            c.consumer_max_attempts = small("SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS", v)?;
         }
         if let Some(v) = optional("SNODRA_EVENTS_DEAD_LETTER_MODE") {
             c.dead_letter_mode = DeadLetterMode::parse("SNODRA_EVENTS_DEAD_LETTER_MODE", &v)?;
         }
-        if let Some(v) = optional("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS") {
-            c.dead_letter_retention = millis("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", &v)?;
+        if let Some(v) = duration("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS")? {
+            c.dead_letter_retention = v;
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_ENABLED") {
-            c.outbox_enabled = flag("SNODRA_OUTBOX_ENABLED", &v)?;
+        if let Some(v) = flag("SNODRA_OUTBOX_ENABLED")? {
+            c.outbox_enabled = v;
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_POLL_INTERVAL_MS") {
-            c.outbox_poll_interval = millis("SNODRA_OUTBOX_POLL_INTERVAL_MS", &v)?;
+        if let Some(v) = duration("SNODRA_OUTBOX_POLL_INTERVAL_MS")? {
+            c.outbox_poll_interval = v;
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_BATCH_SIZE") {
-            c.outbox_batch_size = number("SNODRA_OUTBOX_BATCH_SIZE", &v)? as usize;
+        if let Some(v) = number("SNODRA_OUTBOX_BATCH_SIZE")? {
+            c.outbox_batch_size = usize::try_from(v).unwrap_or(usize::MAX);
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_MAX_ATTEMPTS") {
-            c.outbox_max_attempts = number("SNODRA_OUTBOX_MAX_ATTEMPTS", &v)? as u32;
+        if let Some(v) = number("SNODRA_OUTBOX_MAX_ATTEMPTS")? {
+            c.outbox_max_attempts = small("SNODRA_OUTBOX_MAX_ATTEMPTS", v)?;
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_LEASE_MS") {
-            c.outbox_lease = millis("SNODRA_OUTBOX_LEASE_MS", &v)?;
+        if let Some(v) = flag("SNODRA_STORE_INIT_SCHEMA")? {
+            c.store_init_schema = v;
         }
-        if let Some(v) = optional("SNODRA_OUTBOX_RETENTION_MS") {
-            c.outbox_retention = millis("SNODRA_OUTBOX_RETENTION_MS", &v)?;
+        if let Some(v) = flag("SNODRA_SECURITY_FORWARD_JWT")? {
+            c.forward_jwt = v;
         }
-        if let Some(v) = optional("SNODRA_IDEMPOTENCY_RETENTION_MS") {
-            c.idempotency_retention = millis("SNODRA_IDEMPOTENCY_RETENTION_MS", &v)?;
+        if let Some(v) = flag("SNODRA_SAGAS_ENABLED")? {
+            c.sagas_enabled = v;
         }
-        if let Some(v) = optional("SNODRA_STORE_INIT_SCHEMA") {
-            c.store_init_schema = flag("SNODRA_STORE_INIT_SCHEMA", &v)?;
+        if let Some(v) = number("SNODRA_SAGAS_MAX_ATTEMPTS")? {
+            c.sagas_max_attempts = small("SNODRA_SAGAS_MAX_ATTEMPTS", v)?;
         }
-        if let Some(v) = optional("SNODRA_FORWARD_JWT") {
-            c.forward_jwt = flag("SNODRA_FORWARD_JWT", &v)?;
-        }
-        if let Some(v) = optional("SNODRA_SAGAS_ENABLED") {
-            c.sagas_enabled = flag("SNODRA_SAGAS_ENABLED", &v)?;
-        }
-        if let Some(v) = optional("SNODRA_SAGAS_MAX_ATTEMPTS") {
-            c.sagas_max_attempts = small_number("SNODRA_SAGAS_MAX_ATTEMPTS", &v)?;
-        }
-        if let Some(v) = optional("SNODRA_SAGAS_RELAY_MAX_ATTEMPTS") {
-            c.sagas_relay_max_attempts = small_number("SNODRA_SAGAS_RELAY_MAX_ATTEMPTS", &v)?;
+        if let Some(v) = number("SNODRA_SAGAS_RELAY_MAX_ATTEMPTS")? {
+            c.sagas_relay_max_attempts = small("SNODRA_SAGAS_RELAY_MAX_ATTEMPTS", v)?;
         }
         for (name, field) in [
+            ("SNODRA_OUTBOX_LEASE_MS", &mut c.outbox_lease),
+            ("SNODRA_OUTBOX_RETENTION_MS", &mut c.outbox_retention),
+            (
+                "SNODRA_IDEMPOTENCY_RETENTION_MS",
+                &mut c.idempotency_retention,
+            ),
             (
                 "SNODRA_SAGAS_ENDED_RETENTION_MS",
                 &mut c.sagas_ended_retention,
@@ -654,8 +612,8 @@ impl Config {
                 &mut c.external_calls_retention,
             ),
         ] {
-            if let Some(v) = optional(name) {
-                *field = millis(name, &v)?;
+            if let Some(v) = duration(name)? {
+                *field = v;
             }
         }
         c.validate()?;
@@ -667,7 +625,7 @@ impl Config {
     /// a `hub_address` that names no hub (or a malformed `dns:///` target), a zero
     /// `reconnect_backoff_max`, a zero `reconnect_backoff_min` or one above the max, a zero
     /// `hub_status_interval`, `jwks_url` without `issuer`,
-    /// `max_concurrent_handlers` 0, an invalid `hub_retry` policy, a zero
+    /// `max_concurrent_handlers` 0, an invalid `retry` policy, a zero
     /// `hub_stream_credit_timeout`, a zero `hub_max_subscriptions`, a `hub_token_file` that cannot
     /// be read, a `hub_tls` CA file that cannot be read or holds no certificate, an empty
     /// `hub_tls` server name, `hub_oauth2` together with a static hub token, without a token URI
@@ -693,19 +651,19 @@ impl Config {
         HubTargets::parse(&self.hub_address)?;
         if self.reconnect_backoff_max.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "reconnect_backoff_max (SNODRA_RECONNECT_BACKOFF_MAX_MS) must be at least 1 ms"
+                "reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS) must be at least 1 ms"
                     .into(),
             ));
         }
         if self.reconnect_backoff_min.is_zero() {
             return Err(MessagingError::InvalidMessage(
-                "reconnect_backoff_min (SNODRA_RECONNECT_BACKOFF_MIN_MS) must be at least 1 ms (0 doubles to 0 forever)"
+                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS) must be at least 1 ms (0 doubles to 0 forever)"
                     .into(),
             ));
         }
         if self.reconnect_backoff_min > self.reconnect_backoff_max {
             return Err(MessagingError::InvalidMessage(format!(
-                "reconnect_backoff_min (SNODRA_RECONNECT_BACKOFF_MIN_MS, {:?}) must not exceed reconnect_backoff_max (SNODRA_RECONNECT_BACKOFF_MAX_MS, {:?})",
+                "reconnect_backoff_min (SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS, {:?}) must not exceed reconnect_backoff_max (SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS, {:?})",
                 self.reconnect_backoff_min, self.reconnect_backoff_max
             )));
         }
@@ -729,11 +687,11 @@ impl Config {
         }
         if self.max_concurrent_handlers == 0 {
             return Err(MessagingError::InvalidMessage(
-                "max_concurrent_handlers (SNODRA_MAX_CONCURRENT_HANDLERS) must be at least 1"
+                "max_concurrent_handlers (SNODRA_SERVER_MAX_CONCURRENT_HANDLERS) must be at least 1"
                     .into(),
             ));
         }
-        if let Some(retry) = &self.hub_retry {
+        if let Some(retry) = &self.retry {
             retry.validate()?;
         }
         if self.hub_stream_credit_timeout.is_zero() {
@@ -812,7 +770,7 @@ impl Config {
             if let Some(ca) = &tls.ca_file {
                 crate::hub::read_ca_file(ca).map_err(|e| {
                     MessagingError::InvalidMessage(format!(
-                        "hub_tls.ca_file (SNODRA_SERVER_TLS_CA) '{}': {e}",
+                        "hub_tls.ca_file (SNODRA_SERVER_TLS_CA_FILE) '{}': {e}",
                         ca.display()
                     ))
                 })?;
@@ -954,16 +912,16 @@ impl Config {
         let invalid = |m: String| Err(MessagingError::InvalidMessage(m));
         let (Some(cert), Some(key)) = (&tls.client_cert_file, &tls.client_key_file) else {
             return invalid(if tls.client_cert_file.is_none() {
-                "hub_tls.client_key_file (SNODRA_SERVER_TLS_CLIENT_KEY) is set without hub_tls.client_cert_file (SNODRA_SERVER_TLS_CLIENT_CERT): set both or neither".into()
+                "hub_tls.client_key_file (SNODRA_SERVER_TLS_CLIENT_KEY_FILE) is set without hub_tls.client_cert_file (SNODRA_SERVER_TLS_CLIENT_CERT_FILE): set both or neither".into()
             } else {
-                "hub_tls.client_cert_file (SNODRA_SERVER_TLS_CLIENT_CERT) is set without hub_tls.client_key_file (SNODRA_SERVER_TLS_CLIENT_KEY): set both or neither".into()
+                "hub_tls.client_cert_file (SNODRA_SERVER_TLS_CLIENT_CERT_FILE) is set without hub_tls.client_key_file (SNODRA_SERVER_TLS_CLIENT_KEY_FILE): set both or neither".into()
             });
         };
         if self.hub_token.as_ref().is_some_and(|t| !t.is_blank()) || self.hub_token_file.is_some() {
-            return invalid("a client certificate (hub_tls.client_cert_file, SNODRA_SERVER_TLS_CLIENT_CERT) and a static hub token (hub_token / hub_token_file, SNODRA_SERVER_TOKEN / SNODRA_SERVER_TOKEN_FILE) are both set: use one credential".into());
+            return invalid("a client certificate (hub_tls.client_cert_file, SNODRA_SERVER_TLS_CLIENT_CERT_FILE) and a static hub token (hub_token / hub_token_file, SNODRA_SERVER_TOKEN / SNODRA_SERVER_TOKEN_FILE) are both set: use one credential".into());
         }
         if self.hub_oauth2.is_some() {
-            return invalid("a client certificate (hub_tls.client_cert_file, SNODRA_SERVER_TLS_CLIENT_CERT) and hub_oauth2 (SNODRA_SERVER_OAUTH2_TOKEN_URI) are both set: use one credential".into());
+            return invalid("a client certificate (hub_tls.client_cert_file, SNODRA_SERVER_TLS_CLIENT_CERT_FILE) and hub_oauth2 (SNODRA_SERVER_OAUTH2_TOKEN_URI) are both set: use one credential".into());
         }
         let invalid = |e: crate::hub::LoadError| MessagingError::InvalidMessage(e.to_string());
         let identity =
@@ -1013,7 +971,7 @@ impl Config {
         if let Some(ca) = &oauth2.ca_file {
             crate::hub::read_ca_file(ca).map_err(|e| {
                 MessagingError::InvalidMessage(format!(
-                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA) '{}': {e}",
+                    "hub_oauth2.ca_file (SNODRA_SERVER_OAUTH2_CA_FILE) '{}': {e}",
                     ca.display()
                 ))
             })?;
@@ -1022,20 +980,10 @@ impl Config {
     }
 }
 
-fn number(name: &str, v: &str) -> Result<u64, MessagingError> {
-    v.trim().parse::<u64>().map_err(|_| {
-        MessagingError::InvalidMessage(format!("{name} must be a non-negative integer, got '{v}'"))
-    })
-}
-
-/// A count that fits a `u32` (attempts).
-fn small_number(name: &str, v: &str) -> Result<u32, MessagingError> {
-    u32::try_from(number(name, v)?)
-        .map_err(|_| MessagingError::InvalidMessage(format!("{name} is too large, got '{v}'")))
-}
-
-fn millis(name: &str, v: &str) -> Result<Duration, MessagingError> {
-    number(name, v).map(Duration::from_millis)
+/// A count read as `n` that fits a `u32` (attempts).
+fn small(name: &str, n: u64) -> Result<u32, MessagingError> {
+    u32::try_from(n)
+        .map_err(|_| MessagingError::InvalidMessage(format!("{name} is too large, got '{n}'")))
 }
 
 /// `k=v,k=v` (blanks around entries and a trailing comma ignored); `value` parses each value.
@@ -1059,49 +1007,53 @@ fn pairs<T>(
     Ok(out)
 }
 
-/// Settings the library read before the event store became an add-on, each with what
-/// replaced it. They are not read (no alias before v1), and one still set fails
-/// [`Config::from_env`] ([`removed_settings`]): ignored, a source or a mode would misroute events.
-/// `SNODRA_MONGODB_URI`, also no longer read, is not here: a service may keep it for its own
-/// MongoDB client.
-const REMOVED_SETTINGS: [(&str, &str); 3] = [
+/// The old and removed names every Snodra library refuses at startup, each with its
+/// replacement (the shared table's *Old names*). None is read, not even as a fallback, whatever
+/// the new name holds: one still set fails [`Config::from_env`] naming it and its replacement.
+/// The Kafka and SQL ones belong to the add-ons; the core refuses them too, so a service on any
+/// add-on finds out.
+pub const OLD_NAMES: [(&str, &str); 16] = [
+    (
+        "SNODRA_RECONNECT_BACKOFF_MIN_MS",
+        "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS",
+    ),
+    (
+        "SNODRA_RECONNECT_BACKOFF_MAX_MS",
+        "SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS",
+    ),
+    (
+        "SNODRA_MAX_CONCURRENT_HANDLERS",
+        "SNODRA_SERVER_MAX_CONCURRENT_HANDLERS",
+    ),
+    ("SNODRA_SERVER_TLS", "SNODRA_SERVER_TLS_ENABLED"),
+    ("SNODRA_SERVER_TLS_CA", "SNODRA_SERVER_TLS_CA_FILE"),
+    (
+        "SNODRA_SERVER_TLS_CLIENT_CERT",
+        "SNODRA_SERVER_TLS_CLIENT_CERT_FILE",
+    ),
+    (
+        "SNODRA_SERVER_TLS_CLIENT_KEY",
+        "SNODRA_SERVER_TLS_CLIENT_KEY_FILE",
+    ),
+    ("SNODRA_SERVER_OAUTH2_CA", "SNODRA_SERVER_OAUTH2_CA_FILE"),
+    ("SNODRA_CONSUMER_ENABLED", "SNODRA_EVENTS_CONSUMER_ENABLED"),
+    (
+        "SNODRA_CONSUMER_MAX_ATTEMPTS",
+        "SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS",
+    ),
+    ("SNODRA_FORWARD_JWT", "SNODRA_SECURITY_FORWARD_JWT"),
+    ("SNODRA_KAFKA_BOOTSTRAP", "SNODRA_KAFKA_BOOTSTRAP_SERVERS"),
+    ("SNODRA_STORE_SQL_DRIVER", "SNODRA_STORE_SQL_DIALECT"),
     ("SNODRA_KAFKA_TOPIC", "SNODRA_EVENTS_SOURCE"),
     (
         "SNODRA_KAFKA_DEAD_LETTER_MODE",
-        "SNODRA_EVENTS_DEAD_LETTER_MODE, where `topic` is now `event-store`",
+        "SNODRA_EVENTS_DEAD_LETTER_MODE",
     ),
     (
         "SNODRA_KAFKA_DEAD_LETTER_RETENTION_MS",
         "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS",
     ),
 ];
-
-/// The error for the removed settings the environment (`lookup`) still sets (blank is unset),
-/// naming every one and its replacement; `Ok` when none is set.
-fn removed_settings(lookup: &impl Fn(&str) -> Option<String>) -> Result<(), MessagingError> {
-    let set: Vec<String> = REMOVED_SETTINGS
-        .iter()
-        .filter(|(name, _)| lookup(name).is_some_and(|v| !v.trim().is_empty()))
-        .map(|(name, replacement)| format!("{name}: use {replacement}"))
-        .collect();
-    if set.is_empty() {
-        return Ok(());
-    }
-    Err(MessagingError::InvalidMessage(format!(
-        "removed settings are set; they are no longer read, unset them. {}",
-        set.join("; ")
-    )))
-}
-
-fn flag(name: &str, v: &str) -> Result<bool, MessagingError> {
-    match v.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => Ok(true),
-        "false" | "0" | "no" => Ok(false),
-        _ => Err(MessagingError::InvalidMessage(format!(
-            "{name} must be true or false, got '{v}'"
-        ))),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1147,13 +1099,13 @@ mod tests {
 
     #[test]
     fn zero_request_timeout_means_unset() {
-        assert_eq!(from(&[]).hub_request_timeout, None);
+        assert_eq!(from(&[]).request_timeout, None);
         assert_eq!(
-            from(&[("SNODRA_SERVER_REQUEST_TIMEOUT_MS", "0")]).hub_request_timeout,
+            from(&[("SNODRA_SERVER_REQUEST_TIMEOUT_MS", "0")]).request_timeout,
             None
         );
         assert_eq!(
-            from(&[("SNODRA_SERVER_REQUEST_TIMEOUT_MS", "2500")]).hub_request_timeout,
+            from(&[("SNODRA_SERVER_REQUEST_TIMEOUT_MS", "2500")]).request_timeout,
             Some(Duration::from_millis(2500))
         );
     }
@@ -1209,14 +1161,14 @@ mod tests {
         assert_eq!(c.hub_load_factor, 100);
         assert!(c.hub_tags.is_empty());
         assert!(c.hub_priorities.is_empty());
-        assert_eq!(c.hub_retry, None, "no retry unless configured");
-        assert_eq!(from(&[]).hub_retry, None);
+        assert_eq!(c.retry, None, "no retry unless configured");
+        assert_eq!(from(&[]).retry, None);
         assert_eq!(
-            from(&[("SNODRA_SERVER_RETRY_ENABLED", "false")]).hub_retry,
+            from(&[("SNODRA_SERVER_RETRY_ENABLED", "false")]).retry,
             None
         );
         assert_eq!(
-            from(&[("SNODRA_SERVER_RETRY_ENABLED", "true")]).hub_retry,
+            from(&[("SNODRA_SERVER_RETRY_ENABLED", "true")]).retry,
             Some(RetryPolicy::default()),
             "enabled alone: 3 attempts, 100 ms doubling to 2 s"
         );
@@ -1253,7 +1205,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            c.hub_retry,
+            c.retry,
             Some(RetryPolicy {
                 max_attempts: 5,
                 initial_backoff: Duration::from_millis(50),
@@ -1287,7 +1239,7 @@ mod tests {
             ("SNODRA_SERVER_RETRY_ENABLED", "true"),
             ("SNODRA_SERVER_RETRY_MAX_ATTEMPTS", "1"),
         ]);
-        assert_eq!(one.hub_retry.map(|p| p.max_attempts), Some(1));
+        assert_eq!(one.retry.map(|p| p.max_attempts), Some(1));
     }
 
     #[test]
@@ -1307,7 +1259,7 @@ mod tests {
             },
         ] {
             let c = Config {
-                hub_retry: Some(policy.clone()),
+                retry: Some(policy.clone()),
                 ..code_config()
             };
             assert!(
@@ -1316,7 +1268,7 @@ mod tests {
             );
         }
         let ok = Config {
-            hub_retry: Some(RetryPolicy::NONE),
+            retry: Some(RetryPolicy::NONE),
             ..code_config()
         };
         assert!(ok.validate().is_ok());
@@ -1344,8 +1296,8 @@ mod tests {
     fn the_reconnect_backoff_must_have_a_positive_max_not_below_the_min() {
         for (min, max) in [("500", "0"), ("6000", "5000"), ("0", "0")] {
             let result = try_from(&[
-                ("SNODRA_RECONNECT_BACKOFF_MIN_MS", min),
-                ("SNODRA_RECONNECT_BACKOFF_MAX_MS", max),
+                ("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", min),
+                ("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", max),
             ]);
             assert!(
                 matches!(result, Err(MessagingError::InvalidMessage(ref m)) if m.contains("reconnect_backoff_max")),
@@ -1367,8 +1319,8 @@ mod tests {
             );
         }
         let c = from(&[
-            ("SNODRA_RECONNECT_BACKOFF_MIN_MS", "1000"),
-            ("SNODRA_RECONNECT_BACKOFF_MAX_MS", "1000"),
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "1000"),
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", "1000"),
         ]);
         assert_eq!(c.reconnect_backoff_max, Duration::from_secs(1));
         assert!(code_config().validate().is_ok());
@@ -1378,8 +1330,8 @@ mod tests {
     fn a_zero_reconnect_backoff_min_is_rejected() {
         // 0 doubles to 0 forever: the same hot loop as a zero max.
         let result = try_from(&[
-            ("SNODRA_RECONNECT_BACKOFF_MIN_MS", "0"),
-            ("SNODRA_RECONNECT_BACKOFF_MAX_MS", "5000"),
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "0"),
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", "5000"),
         ]);
         assert!(
             matches!(result, Err(MessagingError::InvalidMessage(ref m)) if m.contains("reconnect_backoff_min")),
@@ -1393,13 +1345,13 @@ mod tests {
             matches!(in_code.validate(), Err(MessagingError::InvalidMessage(ref m)) if m.contains("reconnect_backoff_min")),
             "min 0 accepted"
         );
-        let one = from(&[("SNODRA_RECONNECT_BACKOFF_MIN_MS", "1")]);
+        let one = from(&[("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "1")]);
         assert_eq!(one.reconnect_backoff_min, Duration::from_millis(1));
     }
 
     #[test]
     fn zero_concurrent_handlers_are_rejected() {
-        let result = try_from(&[("SNODRA_MAX_CONCURRENT_HANDLERS", "0")]);
+        let result = try_from(&[("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", "0")]);
         assert!(
             matches!(result, Err(MessagingError::InvalidMessage(ref m)) if m.contains("max_concurrent_handlers")),
             "{result:?}"
@@ -1413,7 +1365,7 @@ mod tests {
             "max_concurrent_handlers 0 accepted"
         );
         assert_eq!(
-            from(&[("SNODRA_MAX_CONCURRENT_HANDLERS", "1")]).max_concurrent_handlers,
+            from(&[("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", "1")]).max_concurrent_handlers,
             1
         );
     }
@@ -1476,7 +1428,7 @@ mod tests {
     fn hub_defaults() {
         let c = Config::new("svc", "static://hub:7000");
         // No chosen timeout: the hub decides (per-type override or its default).
-        assert_eq!(c.hub_request_timeout, None);
+        assert_eq!(c.request_timeout, None);
         // F2: the backoff is capped at 5 s.
         assert_eq!(c.reconnect_backoff_min, Duration::from_millis(500));
         assert_eq!(c.reconnect_backoff_max, Duration::from_secs(5));
@@ -1544,9 +1496,12 @@ mod tests {
     #[test]
     fn tls_is_off_unless_asked_and_its_options_need_it() {
         assert_eq!(from(&[]).hub_tls, None);
-        assert_eq!(from(&[("SNODRA_SERVER_TLS", "false")]).hub_tls, None);
         assert_eq!(
-            from(&[("SNODRA_SERVER_TLS", "true")]).hub_tls,
+            from(&[("SNODRA_SERVER_TLS_ENABLED", "false")]).hub_tls,
+            None
+        );
+        assert_eq!(
+            from(&[("SNODRA_SERVER_TLS_ENABLED", "true")]).hub_tls,
             Some(HubTls::default())
         );
         let dir = secret_dir();
@@ -1557,8 +1512,8 @@ mod tests {
         )
         .unwrap();
         let c = from(&[
-            ("SNODRA_SERVER_TLS", "true"),
-            ("SNODRA_SERVER_TLS_CA", ca.to_str().unwrap()),
+            ("SNODRA_SERVER_TLS_ENABLED", "true"),
+            ("SNODRA_SERVER_TLS_CA_FILE", ca.to_str().unwrap()),
             ("SNODRA_SERVER_TLS_SERVER_NAME", "snodra-server"),
         ]);
         assert_eq!(
@@ -1570,12 +1525,12 @@ mod tests {
             })
         );
         for vars in [
-            vec![("SNODRA_SERVER_TLS_CA", ca.to_str().unwrap())],
+            vec![("SNODRA_SERVER_TLS_CA_FILE", ca.to_str().unwrap())],
             vec![("SNODRA_SERVER_TLS_SERVER_NAME", "snodra-server")],
-            vec![("SNODRA_SERVER_TLS", "maybe")],
+            vec![("SNODRA_SERVER_TLS_ENABLED", "maybe")],
             vec![
-                ("SNODRA_SERVER_TLS", "true"),
-                ("SNODRA_SERVER_TLS_CA", "/no/such/ca.pem"),
+                ("SNODRA_SERVER_TLS_ENABLED", "true"),
+                ("SNODRA_SERVER_TLS_CA_FILE", "/no/such/ca.pem"),
             ],
         ] {
             assert!(
@@ -1588,8 +1543,8 @@ mod tests {
         std::fs::write(&junk, "not a certificate").unwrap();
         assert!(
             try_from(&[
-                ("SNODRA_SERVER_TLS", "true"),
-                ("SNODRA_SERVER_TLS_CA", junk.to_str().unwrap())
+                ("SNODRA_SERVER_TLS_ENABLED", "true"),
+                ("SNODRA_SERVER_TLS_CA_FILE", junk.to_str().unwrap())
             ])
             .is_err()
         );
@@ -1659,7 +1614,7 @@ mod tests {
                 secret.to_str().unwrap(),
             ),
             ("SNODRA_SERVER_OAUTH2_SCOPE", "hub orders"),
-            ("SNODRA_SERVER_OAUTH2_CA", ca.to_str().unwrap()),
+            ("SNODRA_SERVER_OAUTH2_CA_FILE", ca.to_str().unwrap()),
         ]);
         let o = c.hub_oauth2.unwrap();
         assert_eq!(o.client_id, "orders-service");
@@ -1712,9 +1667,9 @@ mod tests {
             &[
                 uri,
                 ("SNODRA_SERVER_OAUTH2_CLIENT_SECRET", "x"),
-                ("SNODRA_SERVER_OAUTH2_CA", "/no/such/ca.pem"),
+                ("SNODRA_SERVER_OAUTH2_CA_FILE", "/no/such/ca.pem"),
             ],
-            "SNODRA_SERVER_OAUTH2_CA",
+            "SNODRA_SERVER_OAUTH2_CA_FILE",
         );
         // The other variables mean nothing without the token URI: a typo must not pass silently.
         mentions(
@@ -1776,8 +1731,8 @@ mod tests {
     fn a_client_certificate_turns_tls_on_and_needs_both_files() {
         let (_dir, cert, key) = cert_pair("svc");
         let c = from(&[
-            ("SNODRA_SERVER_TLS_CLIENT_CERT", &cert),
-            ("SNODRA_SERVER_TLS_CLIENT_KEY", &key),
+            ("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", &cert),
+            ("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", &key),
         ]);
         assert_eq!(
             c.hub_tls,
@@ -1789,10 +1744,10 @@ mod tests {
         );
         // The other TLS settings stay as they were.
         let c = from(&[
-            ("SNODRA_SERVER_TLS", "true"),
+            ("SNODRA_SERVER_TLS_ENABLED", "true"),
             ("SNODRA_SERVER_TLS_SERVER_NAME", "snodra-server"),
-            ("SNODRA_SERVER_TLS_CLIENT_CERT", &cert),
-            ("SNODRA_SERVER_TLS_CLIENT_KEY", &key),
+            ("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", &cert),
+            ("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", &key),
         ]);
         let tls = c.hub_tls.unwrap();
         assert_eq!(tls.server_name.as_deref(), Some("snodra-server"));
@@ -1800,12 +1755,12 @@ mod tests {
         // One alone names the one that is missing.
         for (vars, missing) in [
             (
-                vec![("SNODRA_SERVER_TLS_CLIENT_CERT", cert.as_str())],
-                "SNODRA_SERVER_TLS_CLIENT_KEY",
+                vec![("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", cert.as_str())],
+                "SNODRA_SERVER_TLS_CLIENT_KEY_FILE",
             ),
             (
-                vec![("SNODRA_SERVER_TLS_CLIENT_KEY", key.as_str())],
-                "SNODRA_SERVER_TLS_CLIENT_CERT",
+                vec![("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", key.as_str())],
+                "SNODRA_SERVER_TLS_CLIENT_CERT_FILE",
             ),
         ] {
             let r = try_from(&vars);
@@ -1816,9 +1771,9 @@ mod tests {
         }
         // Explicitly off while a certificate is set contradicts itself.
         let r = try_from(&[
-            ("SNODRA_SERVER_TLS", "false"),
-            ("SNODRA_SERVER_TLS_CLIENT_CERT", &cert),
-            ("SNODRA_SERVER_TLS_CLIENT_KEY", &key),
+            ("SNODRA_SERVER_TLS_ENABLED", "false"),
+            ("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", &cert),
+            ("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", &key),
         ]);
         assert!(matches!(r, Err(MessagingError::InvalidMessage(_))), "{r:?}");
         // Set in code, one file alone is the same error.
@@ -1838,8 +1793,8 @@ mod tests {
         let token_file = dir.write("token", "tok\n");
         let token_file = token_file.to_str().unwrap().to_string();
         let certificate = [
-            ("SNODRA_SERVER_TLS_CLIENT_CERT", cert.as_str()),
-            ("SNODRA_SERVER_TLS_CLIENT_KEY", key.as_str()),
+            ("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", cert.as_str()),
+            ("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", key.as_str()),
         ];
         assert!(try_from(&certificate).is_ok());
         for extra in [
@@ -1858,7 +1813,7 @@ mod tests {
             let r = try_from(&vars);
             assert!(
                 matches!(r, Err(MessagingError::InvalidMessage(ref m))
-                    if m.contains("SNODRA_SERVER_TLS_CLIENT_CERT") && m.contains(extra[0].0)),
+                    if m.contains("SNODRA_SERVER_TLS_CLIENT_CERT_FILE") && m.contains(extra[0].0)),
                 "{extra:?}: {r:?}"
             );
         }
@@ -1878,8 +1833,8 @@ mod tests {
         use crate::hub::test_pki::{Spec, issue};
         let vars = |cert: &std::path::Path, key: &std::path::Path| {
             try_from(&[
-                ("SNODRA_SERVER_TLS_CLIENT_CERT", cert.to_str().unwrap()),
-                ("SNODRA_SERVER_TLS_CLIENT_KEY", key.to_str().unwrap()),
+                ("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", cert.to_str().unwrap()),
+                ("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", key.to_str().unwrap()),
             ])
         };
         let mentions = |r: Result<Config, MessagingError>, parts: &[&str]| {
@@ -2256,48 +2211,269 @@ mod tests {
         );
     }
 
-    /// A removed setting still set fails the configuration, one message naming every offender
-    /// and its replacement (a silently ignored source or mode would misroute events);
-    /// `SNODRA_MONGODB_URI` is not one of them (a service may read it for its own client).
+    /// Every old name of the shared table is refused naming its replacement, alone or together
+    /// with the new name, whatever the new one holds; one message names every offender.
     #[test]
-    fn a_removed_setting_still_set_fails_naming_every_offender_and_its_replacement() {
-        let removed = [
-            ("SNODRA_KAFKA_TOPIC", "orders.events"),
-            ("SNODRA_KAFKA_DEAD_LETTER_MODE", "topic"),
-            ("SNODRA_KAFKA_DEAD_LETTER_RETENTION_MS", "1000"),
-        ];
-        let refused = try_from(&removed);
-        let Err(MessagingError::InvalidMessage(message)) = &refused else {
-            panic!("{refused:?}");
-        };
-        for (name, replacement) in [
-            ("SNODRA_KAFKA_TOPIC", "SNODRA_EVENTS_SOURCE"),
+    fn every_old_name_is_refused_naming_its_replacement() {
+        let old = [
+            (
+                "SNODRA_RECONNECT_BACKOFF_MIN_MS",
+                "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS",
+                "500",
+            ),
+            (
+                "SNODRA_RECONNECT_BACKOFF_MAX_MS",
+                "SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS",
+                "5000",
+            ),
+            (
+                "SNODRA_MAX_CONCURRENT_HANDLERS",
+                "SNODRA_SERVER_MAX_CONCURRENT_HANDLERS",
+                "8",
+            ),
+            ("SNODRA_SERVER_TLS", "SNODRA_SERVER_TLS_ENABLED", "false"),
+            (
+                "SNODRA_SERVER_TLS_CA",
+                "SNODRA_SERVER_TLS_CA_FILE",
+                "/ca.pem",
+            ),
+            (
+                "SNODRA_SERVER_TLS_CLIENT_CERT",
+                "SNODRA_SERVER_TLS_CLIENT_CERT_FILE",
+                "/c.pem",
+            ),
+            (
+                "SNODRA_SERVER_TLS_CLIENT_KEY",
+                "SNODRA_SERVER_TLS_CLIENT_KEY_FILE",
+                "/k.pem",
+            ),
+            (
+                "SNODRA_SERVER_OAUTH2_CA",
+                "SNODRA_SERVER_OAUTH2_CA_FILE",
+                "/ca.pem",
+            ),
+            (
+                "SNODRA_CONSUMER_ENABLED",
+                "SNODRA_EVENTS_CONSUMER_ENABLED",
+                "true",
+            ),
+            (
+                "SNODRA_CONSUMER_MAX_ATTEMPTS",
+                "SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS",
+                "5",
+            ),
+            ("SNODRA_FORWARD_JWT", "SNODRA_SECURITY_FORWARD_JWT", "true"),
+            (
+                "SNODRA_KAFKA_BOOTSTRAP",
+                "SNODRA_KAFKA_BOOTSTRAP_SERVERS",
+                "broker:19092",
+            ),
+            (
+                "SNODRA_STORE_SQL_DRIVER",
+                "SNODRA_STORE_SQL_DIALECT",
+                "postgresql",
+            ),
+            (
+                "SNODRA_KAFKA_TOPIC",
+                "SNODRA_EVENTS_SOURCE",
+                "snodra.events",
+            ),
             (
                 "SNODRA_KAFKA_DEAD_LETTER_MODE",
                 "SNODRA_EVENTS_DEAD_LETTER_MODE",
+                "log",
             ),
             (
                 "SNODRA_KAFKA_DEAD_LETTER_RETENTION_MS",
                 "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS",
+                "1000",
             ),
-        ] {
+        ];
+        assert_eq!(OLD_NAMES.len(), old.len());
+        for (name, replacement, value) in old {
+            let expected = format!("{name} is no longer read, use {replacement}");
+            // Alone, then with the new name set to the same value.
+            for vars in [
+                vec![(name, value)],
+                vec![(name, value), (replacement, value)],
+            ] {
+                let refused = try_from(&vars);
+                assert!(
+                    matches!(&refused, Err(MessagingError::InvalidMessage(m)) if m.contains(&expected)),
+                    "{vars:?}: {refused:?}"
+                );
+            }
+        }
+        let all: Vec<(&str, &str)> = old.iter().map(|(n, _, v)| (*n, *v)).collect();
+        let Err(MessagingError::InvalidMessage(message)) = try_from(&all) else {
+            panic!("accepted");
+        };
+        for (name, replacement, _) in old {
             assert!(
-                message.contains(name) && message.contains(replacement),
-                "{name} -> {replacement}: {message}"
+                message.contains(&format!("{name} is no longer read, use {replacement}")),
+                "{message}"
+            );
+        }
+        // Blank is unset, an old name too.
+        assert!(try_from(&[("SNODRA_SERVER_TLS", " ")]).is_ok());
+    }
+
+    /// The new names of the renamed rows are the ones read.
+    #[test]
+    fn the_shared_names_are_read() {
+        let dir = secret_dir();
+        let ca = dir.join("ca.pem");
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let ca = ca.to_str().unwrap();
+        let c = from(&[
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "100"),
+            ("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", "900"),
+            ("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", "7"),
+            ("SNODRA_SERVER_TLS_ENABLED", "on"),
+            ("SNODRA_SERVER_TLS_CA_FILE", ca),
+            ("SNODRA_EVENTS_CONSUMER_ENABLED", "off"),
+            ("SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS", "3"),
+            ("SNODRA_SECURITY_FORWARD_JWT", "no"),
+            (
+                "SNODRA_SERVER_OAUTH2_TOKEN_URI",
+                "http://auth.example:8080/token",
+            ),
+            ("SNODRA_SERVER_OAUTH2_CLIENT_SECRET", "x"),
+            ("SNODRA_SERVER_OAUTH2_CA_FILE", ca),
+        ]);
+        assert_eq!(c.reconnect_backoff_min, Duration::from_millis(100));
+        assert_eq!(c.reconnect_backoff_max, Duration::from_millis(900));
+        assert_eq!(c.max_concurrent_handlers, 7);
+        assert_eq!(
+            c.hub_tls.as_ref().and_then(|t| t.ca_file.as_deref()),
+            Some(std::path::Path::new(ca))
+        );
+        assert!(!c.consumer_enabled);
+        assert_eq!(c.consumer_max_attempts, 3);
+        assert!(!c.forward_jwt);
+        assert_eq!(
+            c.hub_oauth2.as_ref().and_then(|o| o.ca_file.as_deref()),
+            Some(std::path::Path::new(ca))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The unit form of a duration: an integer and `ms`, `s`, `m`, `h` or `d`, a bare integer
+    /// in milliseconds; anything else names the variable. `_MS` takes a bare integer only.
+    #[test]
+    fn a_duration_reads_in_milliseconds_or_in_its_unit_form() {
+        for (value, expected) in [
+            ("200", Duration::from_millis(200)),
+            ("200ms", Duration::from_millis(200)),
+            ("3s", Duration::from_secs(3)),
+            ("2m", Duration::from_secs(120)),
+            ("1h", Duration::from_secs(3600)),
+            ("7d", Duration::from_secs(7 * 86_400)),
+            (" 5s ", Duration::from_secs(5)),
+        ] {
+            assert_eq!(
+                from(&[("SNODRA_OUTBOX_POLL_INTERVAL", value)]).outbox_poll_interval,
+                expected,
+                "{value}"
             );
         }
         assert_eq!(
-            message,
-            "removed settings are set; they are no longer read, unset them. \
-             SNODRA_KAFKA_TOPIC: use SNODRA_EVENTS_SOURCE; \
-             SNODRA_KAFKA_DEAD_LETTER_MODE: use SNODRA_EVENTS_DEAD_LETTER_MODE, where `topic` is now `event-store`; \
-             SNODRA_KAFKA_DEAD_LETTER_RETENTION_MS: use SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS"
+            from(&[("SNODRA_OUTBOX_LEASE", "2m")]).outbox_lease,
+            Duration::from_secs(120)
         );
-        // One alone is refused too; blank is unset.
-        assert!(try_from(&[("SNODRA_KAFKA_TOPIC", "t")]).is_err());
-        assert!(try_from(&[("SNODRA_KAFKA_TOPIC", " ")]).is_ok());
-        // The service's own MongoDB URI is neither refused nor read.
-        assert!(try_from(&[("SNODRA_MONGODB_URI", "mongodb://mongo:27017/orders")]).is_ok());
+        assert_eq!(
+            from(&[("SNODRA_SERVER_REQUEST_TIMEOUT", "2s")]).request_timeout,
+            Some(Duration::from_secs(2))
+        );
+        for value in ["1.5s", "PT5S", "5 s", "5x", "-1s", "s"] {
+            let e = try_from(&[("SNODRA_OUTBOX_POLL_INTERVAL", value)])
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("SNODRA_OUTBOX_POLL_INTERVAL"), "{value}: {e}");
+        }
+        let e = try_from(&[("SNODRA_OUTBOX_POLL_INTERVAL_MS", "200ms")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("SNODRA_OUTBOX_POLL_INTERVAL_MS")
+                && e.contains("SNODRA_OUTBOX_POLL_INTERVAL)"),
+            "{e}"
+        );
+    }
+
+    /// Review Focus 2: both forms set fail naming both, even when they agree.
+    #[test]
+    fn a_duration_set_in_both_forms_is_refused_even_when_they_agree() {
+        let refused = try_from(&[
+            ("SNODRA_OUTBOX_LEASE_MS", "120000"),
+            ("SNODRA_OUTBOX_LEASE", "2m"),
+        ]);
+        assert!(
+            matches!(&refused, Err(MessagingError::InvalidMessage(m))
+                if m.contains("SNODRA_OUTBOX_LEASE_MS and SNODRA_OUTBOX_LEASE are both set")),
+            "{refused:?}"
+        );
+        // A blank one is unset.
+        assert!(
+            try_from(&[
+                ("SNODRA_OUTBOX_LEASE_MS", "120000"),
+                ("SNODRA_OUTBOX_LEASE", " ")
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_boolean_takes_every_shared_form_in_any_case() {
+        for (value, on) in [
+            ("true", true),
+            ("TRUE", true),
+            ("on", true),
+            ("ON", true),
+            ("yes", true),
+            ("Yes", true),
+            ("1", true),
+            ("false", false),
+            ("False", false),
+            ("off", false),
+            ("OFF", false),
+            ("no", false),
+            ("NO", false),
+            ("0", false),
+        ] {
+            assert_eq!(
+                from(&[("SNODRA_OUTBOX_ENABLED", value)]).outbox_enabled,
+                on,
+                "{value}"
+            );
+        }
+        let e = try_from(&[("SNODRA_OUTBOX_ENABLED", "maybe")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("SNODRA_OUTBOX_ENABLED") && e.contains("maybe"),
+            "{e}"
+        );
+    }
+
+    /// Review Focus 3: a blank variable is unset, the default applies.
+    #[test]
+    fn a_blank_variable_is_unset() {
+        let blank = from(&[
+            ("SNODRA_SERVER_TLS_ENABLED", ""),
+            ("SNODRA_SERVER_TLS_CA_FILE", "  "),
+            ("SNODRA_OUTBOX_LEASE_MS", " "),
+            ("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", ""),
+            ("SNODRA_EVENTS_CONSUMER_ENABLED", "\t"),
+        ]);
+        assert_eq!(blank.hub_tls, None, "TLS off, the default");
+        assert_eq!(blank.outbox_lease, Duration::from_secs(120));
+        assert_eq!(blank.max_concurrent_handlers, 256);
+        assert!(blank.consumer_enabled);
     }
 
     /// The v0.4.0 value `topic` of the dead-letter mode is refused naming its replacement.

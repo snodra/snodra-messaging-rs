@@ -169,10 +169,10 @@ impl SnodraMessaging {
         let sender = Sender::with_pool(
             Arc::clone(&hubs),
             SenderSettings {
-                default_timeout: config.hub_request_timeout,
+                default_timeout: config.request_timeout,
                 forward_jwt: config.forward_jwt,
                 priorities: config.hub_priorities.clone(),
-                retry: config.hub_retry.clone(),
+                retry: config.retry.clone(),
                 metrics: metrics.clone(),
             },
         );
@@ -763,7 +763,7 @@ impl SnodraMessagingBuilder {
     /// add-on's `provider` (the Kafka add-on's
     /// `KafkaExternalSource` for a partner's topic), whatever the service's own event store is:
     /// `translator` turns each record into an event (`Ok(None)` ignores it, an error retries it up
-    /// to `SNODRA_CONSUMER_MAX_ATTEMPTS` times and then skips it, an `InvalidMessage` skips it at
+    /// to `SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS` times and then skips it, an `InvalidMessage` skips it at
     /// once: map a record that cannot be read to it), which is dispatched locally to this
     /// service's event handlers and sagas, never published to its events. The dedupe id is
     /// `<name>:<segment>:<position>`, or `<name>:<dedupeKey>` when the translation carries one.
@@ -1060,7 +1060,7 @@ impl SnodraMessagingBuilder {
             )));
         }
         // The admin API serves every processor with handlers here, whether or not this instance
-        // consumes (`SNODRA_CONSUMER_ENABLED=false`).
+        // consumes (`SNODRA_EVENTS_CONSUMER_ENABLED=false`).
         let dead_letters = DeadLetters::new(
             store.as_ref().map(|s| s.dead_letters()),
             config.dead_letter_mode,

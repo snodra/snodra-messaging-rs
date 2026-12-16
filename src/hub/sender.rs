@@ -164,7 +164,7 @@ pub struct SendOptions {
     /// Same key, same owning instance (consistent hashing on the hub); typically the aggregate id.
     pub routing_key: Option<String>,
     /// The request timeout for this call; sent to the hub as `timeout_ms`. Without one (and
-    /// without `Config.hub_request_timeout`) the hub applies its per-type override or its
+    /// without `Config.request_timeout`) the hub applies its per-type override or its
     /// default.
     pub timeout: Option<Duration>,
     /// Full header value (`Bearer <jwt>`) to send instead of the one forwarded from the current handler context.
@@ -173,7 +173,7 @@ pub struct SendOptions {
     /// hub is not empty). Without one, `Config.hub_priorities` for the type, else 0.
     pub priority: Option<i32>,
     /// Retry policy for this call, in force as written (`Some(RetryPolicy::NONE)` switches a
-    /// configured policy off). Without one, `Config.hub_retry` applies (no retry unless set). A
+    /// configured policy off). Without one, `Config.retry` applies (no retry unless set). A
     /// policy with `max_attempts == 0` fails the call with `InvalidMessage` before anything is sent.
     pub retry: Option<RetryPolicy>,
     /// Extra request headers, delivered to the handler's `MessageContext.headers` (sent in
@@ -189,13 +189,13 @@ pub struct SendOptions {
 /// What a [`Sender`] applies to every call unless [`SendOptions`] says otherwise.
 #[derive(Clone, Debug)]
 pub struct SenderSettings {
-    /// `Config.hub_request_timeout`.
+    /// `Config.request_timeout`.
     pub default_timeout: Option<Duration>,
     /// Forward the current handler's bearer token.
     pub forward_jwt: bool,
     /// Default priority per type (`Config.hub_priorities`).
     pub priorities: HashMap<String, i32>,
-    /// Default retry policy (`Config.hub_retry`); `None` (the default): no retry.
+    /// Default retry policy (`Config.retry`); `None` (the default): no retry.
     pub retry: Option<RetryPolicy>,
     /// What every command and query call is timed on (`snodra.hub.client.request.duration`);
     /// [`Metrics::global`] by default.
@@ -218,7 +218,7 @@ impl Default for SenderSettings {
 #[derive(Clone, Debug, Default)]
 pub struct ScatterOptions {
     /// The deadline of the whole gather, sent as `timeout_ms` (the rules of
-    /// [`SendOptions::timeout`]: without one, `Config.hub_request_timeout`, else the hub's per-type
+    /// [`SendOptions::timeout`]: without one, `Config.request_timeout`, else the hub's per-type
     /// override or default). Targets that have not answered by then count as `timed_out`.
     pub timeout: Option<Duration>,
     /// End the gather after this many successful parts; 0 waits for every target.
@@ -228,7 +228,7 @@ pub struct ScatterOptions {
     pub priority: Option<i32>,
     /// Retry policy for the whole gather, as [`SendOptions::retry`]: in force as written
     /// (`Some(RetryPolicy::NONE)` switches a configured policy off); without one,
-    /// `Config.hub_retry`.
+    /// `Config.retry`.
     pub retry: Option<RetryPolicy>,
 }
 
@@ -237,7 +237,7 @@ pub struct ScatterOptions {
 pub struct StreamOptions {
     /// The idle timeout: the longest the hub waits for the next part (from the forward, reset by
     /// every part), sent as `timeout_ms` under the rules of [`SendOptions::timeout`] (without
-    /// one, `Config.hub_request_timeout`, else the hub's per-type override or default). The
+    /// one, `Config.request_timeout`, else the hub's per-type override or default). The
     /// local guard (the hub's bound plus [`LOCAL_GUARD_MARGIN`]) is an idle guard too; the
     /// first part gets twice the bound plus the margin (a queue wait, then the idle clock).
     pub timeout: Option<Duration>,
@@ -250,7 +250,7 @@ pub struct StreamOptions {
     /// the stream refills half of it every time half was consumed. 0 reads as
     /// [`DEFAULT_CREDIT`] (64), the default.
     pub initial_credit: u32,
-    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.hub_retry`); a stream is
+    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.retry`); a stream is
     /// retried only until its first part.
     pub retry: Option<RetryPolicy>,
 }
@@ -271,7 +271,7 @@ impl Default for StreamOptions {
 #[derive(Clone, Debug)]
 pub struct SubscriptionOptions {
     /// The timeout of the initial result, sent as `timeout_ms` under the rules of
-    /// [`SendOptions::timeout`] (without one, `Config.hub_request_timeout`, else the hub's
+    /// [`SendOptions::timeout`] (without one, `Config.request_timeout`, else the hub's
     /// per-type override or default): it bounds the queue wait plus the handler of the initial
     /// request, like a unary request. The updates have no timeout.
     pub timeout: Option<Duration>,
@@ -285,7 +285,7 @@ pub struct SubscriptionOptions {
     /// refill (`initial_credit`); the subscription refills half of it every time half was
     /// consumed. 0 reads as [`DEFAULT_CREDIT`] (64), the default.
     pub initial_credit: u32,
-    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.hub_retry`); a subscription
+    /// Retry policy, as [`SendOptions::retry`] (without one, `Config.retry`); a subscription
     /// is retried only until its initial result.
     pub retry: Option<RetryPolicy>,
 }
@@ -1318,7 +1318,7 @@ impl Sender {
     /// The send carries **no caller**: no bearer token, whoever's handler it runs in (a saga's
     /// triggering event is not a caller); the correlation id and trace parent of the
     /// current handler context do travel. `options.headers` are sent; `options.authorization` is
-    /// ignored. `options.retry` applies as for a typed send (without one, `Config.hub_retry`); the
+    /// ignored. `options.retry` applies as for a typed send (without one, `Config.retry`); the
     /// saga relay passes `RetryPolicy::NONE`, since it owns the backoff and the attempt limit and a
     /// retry here would multiply them.
     ///
@@ -1464,7 +1464,7 @@ impl Sender {
     /// call with `HubConnectionLost` (the parts received are dropped), the local guard (the hub's
     /// bound plus [`LOCAL_GUARD_MARGIN`]) with `Timeout`.
     ///
-    /// [`ScatterOptions::retry`] (else `Config.hub_retry`) applies to the whole gather, for the
+    /// [`ScatterOptions::retry`] (else `Config.retry`) applies to the whole gather, for the
     /// same errors as a unary query: a retry sends a new gather with a fresh id and starts
     /// collecting from scratch.
     pub async fn scatter_gather<Q: Query>(
@@ -1497,7 +1497,7 @@ impl Sender {
 
     /// [`scatter_gather`](Self::scatter_gather) as a stream: each part as it arrives, completing
     /// on the hub's `ReplyEnd`. An error is the last item. [`ScatterOptions::retry`] (else
-    /// `Config.hub_retry`) applies until the first part arrives (a retry then starts a new gather); once a part was yielded, a failure
+    /// `Config.retry`) applies until the first part arrives (a retry then starts a new gather); once a part was yielded, a failure
     /// ends the stream with that error. Dropping the stream abandons the gather (later parts are
     /// ignored).
     pub fn scatter_gather_stream<'a, Q: Query>(
@@ -1560,7 +1560,7 @@ impl Sender {
     /// are the call's: `NoHandler` without an owner, `InvalidMessage` for a command type, `Timeout`
     /// when the first part is not in time, the handler's error when it fails at once,
     /// `HubUnavailable` / `HubConnectionLost` as for a unary query. [`StreamOptions::retry`]
-    /// (else `Config.hub_retry`) applies until then, for the same errors as a unary query (a retry
+    /// (else `Config.retry`) applies until then, for the same errors as a unary query (a retry
     /// is a new stream with a fresh id); after the first part nothing is retried.
     ///
     /// The returned stream yields the items in the handler's order and ends on the hub's
@@ -1679,7 +1679,7 @@ impl Sender {
     /// mode, `Timeout` when the initial result is not in time, the handler's error when it fails
     /// (`RemoteHandler`), `HandlerBusy` when the hub or an owner instance refused it for
     /// capacity, `HubUnavailable` / `HubConnectionLost` as for a unary query.
-    /// [`SubscriptionOptions::retry`] (else `Config.hub_retry`) applies until then, for the same
+    /// [`SubscriptionOptions::retry`] (else `Config.retry`) applies until then, for the same
     /// errors as a unary query (a retry is a new subscription with a fresh id, sending what is left of the call's budget as
     /// `timeout_ms`); once the initial result is in nothing is retried.
     ///
