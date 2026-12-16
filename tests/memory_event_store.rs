@@ -195,7 +195,7 @@ async fn misuse_is_an_error_not_a_panic() {
     let events = MemoryEventStore::default();
     assert!(matches!(
         events.publish(&event("", "k", "e-1")).await,
-        Err(EventStoreError::Rejected(_))
+        Err(EventStoreError::Invalid(m)) if m == "the event has no source"
     ));
     assert!(matches!(
         events
@@ -249,6 +249,55 @@ async fn misuse_is_an_error_not_a_panic() {
             "{target:?}"
         );
     }
+}
+
+/// B7: a redelivery only moves back; one ahead of the next position is invalid and changes
+/// nothing (no event is skipped). The next position itself changes nothing.
+#[tokio::test]
+async fn a_redelivery_ahead_of_the_next_position_is_refused() {
+    let events = MemoryEventStore::new(
+        snodra_messaging::event_store::memory::MemoryEventStoreConfig {
+            segments: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for id in ["e-0", "e-1", "e-2"] {
+        events.publish(&event(SOURCE, "k", id)).await.unwrap();
+    }
+    let mut sub = events.subscribe(spec("ahead")).await.expect("subscribe");
+    sub.next().await.expect("assigned");
+    let first = match sub.next().await.unwrap() {
+        snodra_messaging::event_store::SubscriptionEvent::Delivery(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(first.position, "0");
+    let refused = sub.redeliver("0", "2");
+    assert!(
+        matches!(&refused, Err(EventStoreError::Invalid(m)) if m.contains("only moves back")),
+        "{refused:?}"
+    );
+    sub.redeliver("0", "1")
+        .expect("the next position: nothing changes");
+    let second = match sub.next().await.unwrap() {
+        snodra_messaging::event_store::SubscriptionEvent::Delivery(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(second.position, "1", "nothing skipped");
+    sub.redeliver("0", "0").expect("back");
+    let again = match sub.next().await.unwrap() {
+        snodra_messaging::event_store::SubscriptionEvent::Delivery(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(again.position, "0");
+    // A position with a sign or a leading zero is invalid everywhere (one position, one text).
+    for position in ["+0", "00", "-1", ""] {
+        assert!(
+            matches!(sub.ack("0", position), Err(EventStoreError::Invalid(_))),
+            "{position}"
+        );
+    }
+    sub.close().await;
 }
 
 /// A subscription dropped without a close (a crashed task) leaves the subscription: the other

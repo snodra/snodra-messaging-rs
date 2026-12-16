@@ -299,8 +299,8 @@ impl EventStore for MemoryEventStore {
         event: &'a OutgoingEvent,
     ) -> BoxFuture<'a, Result<(), EventStoreError>> {
         if event.source.is_empty() {
-            return Box::pin(std::future::ready(Err(EventStoreError::Rejected(
-                "an event needs a source".into(),
+            return Box::pin(std::future::ready(Err(EventStoreError::Invalid(
+                "the event has no source".into(),
             ))));
         }
         let shared = &self.shared;

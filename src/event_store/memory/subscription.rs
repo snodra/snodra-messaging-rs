@@ -182,9 +182,17 @@ impl Subscription for MemorySubscription {
         Ok(())
     }
 
-    /// Ignored for a segment this subscription no longer holds.
+    /// Moves the segment back to `position`: the next position itself changes nothing, a
+    /// position ahead of it is invalid (a redelivery never skips events). Ignored for a segment
+    /// this subscription no longer holds.
     fn redeliver(&mut self, segment: &str, position: &str) -> Result<(), EventStoreError> {
         if let Some((s, at)) = self.place(segment, position)? {
+            let next = self.cursors[&s];
+            if at > next {
+                return Err(EventStoreError::Invalid(format!(
+                    "position {at} is ahead of the next position {next} of segment {s}: a redelivery only moves back"
+                )));
+            }
             self.cursors.insert(s, at);
         }
         Ok(())
