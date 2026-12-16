@@ -57,6 +57,17 @@ pub enum StoreError {
     Failed(MessagingError),
 }
 
+/// Refuses an empty claim owner (an outbox claim, a saga dispatch lease, a deadline claim) before
+/// anything is read or written: every store calls it first.
+pub fn require_claim_owner(owner: &str) -> Result<(), StoreError> {
+    if owner.is_empty() {
+        return Err(StoreError::Failed(MessagingError::InvalidMessage(
+            "a claim owner must not be empty".into(),
+        )));
+    }
+    Ok(())
+}
+
 impl StoreError {
     /// The failure as the crate's error (a conflict becomes a storage error).
     pub fn into_messaging(self) -> MessagingError {

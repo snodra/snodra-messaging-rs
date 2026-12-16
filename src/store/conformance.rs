@@ -44,6 +44,7 @@
 //! - [`expired_lease_is_reclaimed`]
 //! - [`purge_removes_only_sent_before`]
 //! - [`dead_letters_sequence_per_key`]
+//! - [`an_expired_dead_letter_does_not_block_its_key`]
 //! - [`dead_letter_parked_inside_rolled_back_transaction_is_kept`]
 //! - [`dead_letter_deleted_in_a_transaction_goes_with_it`]
 //! - [`control_lock_is_exclusive_until_lease_expires`]
@@ -55,6 +56,7 @@
 //! - [`two_transactions_starting_one_saga_key_leave_one_live_saga`]
 //! - [`two_transactions_updating_one_saga_version_commit_once`]
 //! - [`saga_dispatch_store_refuses_an_event_the_outbox_would_refuse`]
+//! - [`an_empty_claim_owner_is_refused`]
 //! - [`due_deadline_is_claimed_once_until_its_lease_passes`]
 //! - [`an_empty_deadline_correlation_id_reads_as_absent`]
 //! - [`two_schedulers_claim_each_due_deadline_once`]
@@ -118,6 +120,7 @@ pub async fn run_store_conformance(store: Arc<dyn MessageStore>) {
         expired_lease_is_reclaimed,
         purge_removes_only_sent_before,
         dead_letters_sequence_per_key,
+        an_expired_dead_letter_does_not_block_its_key,
         dead_letter_parked_inside_rolled_back_transaction_is_kept,
         dead_letter_deleted_in_a_transaction_goes_with_it,
         control_lock_is_exclusive_until_lease_expires,
@@ -129,6 +132,7 @@ pub async fn run_store_conformance(store: Arc<dyn MessageStore>) {
         two_transactions_starting_one_saga_key_leave_one_live_saga,
         two_transactions_updating_one_saga_version_commit_once,
         saga_dispatch_store_refuses_an_event_the_outbox_would_refuse,
+        an_empty_claim_owner_is_refused,
         due_deadline_is_claimed_once_until_its_lease_passes,
         an_empty_deadline_correlation_id_reads_as_absent,
         two_schedulers_claim_each_due_deadline_once,
@@ -150,6 +154,105 @@ async fn run_check(store: &str, check: &str, run: impl Future<Output = ()>) {
 }
 
 // ---- outbox ------------------------------------------------------------------------------------
+
+/// An empty claim owner is invalid for an outbox claim, a saga dispatch lease's claim, renewal
+/// and release, and a deadline's claim, before anything is read or written: nothing is held.
+pub async fn an_empty_claim_owner_is_refused(store: &dyn MessageStore) {
+    let outbox = store.outbox();
+    drain(&*outbox).await;
+    let sagas = store.sagas();
+    let txs = store.tx();
+    let now = now_ms();
+    let appended = entry("conformance.Owned", now, 1);
+    outbox.append_now(appended.clone()).await.expect("append");
+    let saga_id = uuid::Uuid::new_v4().to_string();
+    let deadline = DeadlineDocument {
+        id: uuid::Uuid::new_v4().to_string(),
+        saga_type: "conformance.Owned".into(),
+        saga_id: saga_id.clone(),
+        name: format!("owned-{}", uuid::Uuid::new_v4().simple()),
+        payload: None,
+        payload_type: None,
+        due_at_ms: now - 5_000,
+        status: DeadlineStatus::Scheduled,
+        claimed_by: None,
+        claimed_until_ms: None,
+        finished_at_ms: None,
+        correlation_id: None,
+    };
+    let mut tx = txs.begin().await.expect("begin");
+    sagas
+        .deadlines
+        .insert(&mut tx, &deadline)
+        .await
+        .expect("insert");
+    txs.commit(&mut tx).await.expect("commit");
+    let refused = |what: &str, result: Result<(), StoreError>| {
+        assert!(
+            matches!(&result, Err(StoreError::Failed(e)) if e.to_string().contains("owner")),
+            "{what}: {result:?}"
+        );
+    };
+    refused(
+        "outbox claim",
+        outbox.claim("", LONG_LEASE, 10).await.map(|_| ()),
+    );
+    refused(
+        "dispatch lease claim",
+        sagas
+            .dispatch
+            .claim_lease(&saga_id, "", now, now + 30_000)
+            .await
+            .map(|_| ()),
+    );
+    refused(
+        "dispatch lease renewal",
+        sagas
+            .dispatch
+            .renew_lease(&saga_id, "", now + 30_000)
+            .await
+            .map(|_| ()),
+    );
+    refused(
+        "dispatch lease release",
+        sagas.dispatch.release_lease(&saga_id, "").await,
+    );
+    refused(
+        "deadline claim",
+        sagas
+            .deadlines
+            .claim_due("", now, now + 30_000)
+            .await
+            .map(|_| ()),
+    );
+    let claimed = outbox.claim("relay", LONG_LEASE, 10).await.expect("claim");
+    assert_eq!(
+        ids(&claimed),
+        vec![appended.id.clone()],
+        "the refused claim held nothing"
+    );
+    outbox.mark_sent(&ids(&claimed)).await.expect("mark_sent");
+    assert!(
+        sagas
+            .dispatch
+            .claim_lease(&saga_id, "relay", now, now + 30_000)
+            .await
+            .expect("claim_lease"),
+        "the refused claim took no lease"
+    );
+    sagas
+        .dispatch
+        .release_lease(&saga_id, "relay")
+        .await
+        .expect("release");
+    assert_eq!(
+        claim_mine(&*sagas.deadlines, "relay", now, now + 30_000, &saga_id)
+            .await
+            .map(|d| d.id),
+        Some(deadline.id.clone()),
+        "the refused claim held no deadline"
+    );
+}
 
 /// Entries are claimed in `(created_at, seq)` order whichever way they were appended (in a
 /// transaction or not); a claim skips what another owner holds, gives an owner back what it holds
@@ -1043,6 +1146,118 @@ pub async fn dead_letters_sequence_per_key(store: &dyn MessageStore) {
         letters.delete(&l.id).await.expect("delete");
     }
     assert_eq!(letters.count(Some(&processor)).await.expect("count"), 0);
+}
+
+/// A letter whose `expireAt` passed is gone for every read and write before the database's own
+/// expiry removes it: it blocks no key, and its id is free to park again (inclusive expiry).
+pub async fn an_expired_dead_letter_does_not_block_its_key(store: &dyn MessageStore) {
+    let letters = store.dead_letters();
+    let processor = format!("conformance-{}", uuid::Uuid::new_v4());
+    let now = now_ms();
+    let expired = DeadLetter {
+        expire_at_ms: now - 60_000,
+        ..letter(
+            &processor,
+            0,
+            3,
+            Some("k1"),
+            DeadLetterReason::HandlerFailed,
+            now - 2 * 86_400_000,
+        )
+    };
+    let live = DeadLetter {
+        blocked_by: Some(expired.id.clone()),
+        error: DeadLetterError::sequenced(&expired.id),
+        ..letter(
+            &processor,
+            0,
+            5,
+            Some("k1"),
+            DeadLetterReason::Sequenced,
+            now,
+        )
+    };
+    let expired_alone = DeadLetter {
+        expire_at_ms: now - 60_000,
+        ..letter(
+            &processor,
+            1,
+            4,
+            Some("k2"),
+            DeadLetterReason::HandlerFailed,
+            now - 2 * 86_400_000,
+        )
+    };
+    for l in [&expired, &live, &expired_alone] {
+        assert_eq!(
+            letters.park(l).await.expect("park"),
+            Parked::New,
+            "{}",
+            l.id
+        );
+    }
+    assert_eq!(
+        letters.head(&processor, "k1").await.expect("head"),
+        Some(live.id.clone()),
+        "the expired head no longer blocks its key"
+    );
+    assert_eq!(letters.head(&processor, "k2").await.expect("head"), None);
+    assert_eq!(
+        letters
+            .earlier(&processor, "k1", "5")
+            .await
+            .expect("earlier"),
+        None
+    );
+    assert!(letters.get(&expired.id).await.expect("get").is_none());
+    let segments = ["0".to_string(), "1".to_string()];
+    assert_eq!(
+        letters
+            .parked_keys(&processor, TOPIC, &segments)
+            .await
+            .expect("parked_keys"),
+        HashSet::from(["k1".to_string()])
+    );
+    assert_eq!(letters.count(Some(&processor)).await.expect("count"), 1);
+    let listed: Vec<String> = letters
+        .list(Some(&processor), Some(100))
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(listed, vec![live.id.clone()]);
+    let summarised: Vec<String> = letters
+        .summaries(&processor)
+        .await
+        .expect("summaries")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(summarised, vec![live.id.clone()]);
+    assert!(
+        !letters
+            .record_failure(&expired.id, &DeadLetterError::new("Boom", "gone"), now)
+            .await
+            .expect("record_failure")
+    );
+    assert!(!letters.delete(&expired.id).await.expect("delete"));
+    let anew = DeadLetter {
+        expire_at_ms: now + 86_400_000,
+        ..expired.clone()
+    };
+    assert_eq!(
+        letters.park(&anew).await.expect("park"),
+        Parked::New,
+        "the id is free again: parked anew"
+    );
+    assert_eq!(
+        letters.head(&processor, "k1").await.expect("head"),
+        Some(expired.id.clone())
+    );
+    for id in [&expired.id, &live.id] {
+        letters.delete(id).await.expect("delete");
+    }
 }
 
 /// A dead letter commits on its own: parked, or its failure recorded, while a transaction is open

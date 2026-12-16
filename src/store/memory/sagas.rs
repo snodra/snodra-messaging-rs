@@ -275,6 +275,9 @@ impl DeadlineStore for MemorySagas {
         now_ms: i64,
         claimed_until_ms: i64,
     ) -> BoxFuture<'a, Result<Option<DeadlineDocument>, StoreError>> {
+        if let Err(e) = crate::store::require_claim_owner(owner) {
+            return Box::pin(std::future::ready(Err(e)));
+        }
         let mut data = self.0.data();
         let data = &mut *data;
         let due = data
@@ -618,6 +621,9 @@ impl SagaDispatchStore for MemorySagas {
         now_ms: i64,
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        if let Err(e) = crate::store::require_claim_owner(owner) {
+            return Box::pin(std::future::ready(Err(e)));
+        }
         let mut data = self.0.data();
         let free = data
             .leases
@@ -636,6 +642,9 @@ impl SagaDispatchStore for MemorySagas {
         owner: &'a str,
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        if let Err(e) = crate::store::require_claim_owner(owner) {
+            return Box::pin(std::future::ready(Err(e)));
+        }
         let mut data = self.0.data();
         let renewed = match data.leases.get_mut(saga_id) {
             Some((holder, until)) if holder == owner => {
@@ -652,6 +661,9 @@ impl SagaDispatchStore for MemorySagas {
         saga_id: &'a str,
         owner: &'a str,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
+        if let Err(e) = crate::store::require_claim_owner(owner) {
+            return Box::pin(std::future::ready(Err(e)));
+        }
         let mut data = self.0.data();
         if data
             .leases

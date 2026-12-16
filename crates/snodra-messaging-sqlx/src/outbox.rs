@@ -153,6 +153,7 @@ impl OutboxStore for SqlOutboxStore {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             let mut t = self.db.own().await?;
             let result = async {
                 let mut conn = t.conn();

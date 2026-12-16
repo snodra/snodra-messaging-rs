@@ -658,6 +658,7 @@ impl DeadlineStore for SqlSagaStore {
         claimed_until_ms: i64,
     ) -> BoxFuture<'a, Result<Option<DeadlineDocument>, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             let mut t = self.db.own().await?;
             let result = async {
                 let mut conn = t.conn();
@@ -1194,6 +1195,7 @@ impl SagaDispatchStore for SqlSagaStore {
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             limits::check("a saga id", saga_id, limits::ID)?;
             let mut t = self.db.own().await?;
             let result = async {
@@ -1262,6 +1264,7 @@ impl SagaDispatchStore for SqlSagaStore {
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             Ok(self
                 .own_update(
                     Stmt::new(
@@ -1282,6 +1285,7 @@ impl SagaDispatchStore for SqlSagaStore {
         owner: &'a str,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             self.own_update(
                 Stmt::new(
                     "DELETE FROM snodra_saga_dispatch_leases WHERE saga_id = ? AND owner = ?",

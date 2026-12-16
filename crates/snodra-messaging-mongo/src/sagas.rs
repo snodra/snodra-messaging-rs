@@ -296,6 +296,7 @@ impl DeadlineStore for MongoSagaStore {
         claimed_until_ms: i64,
     ) -> BoxFuture<'a, Result<Option<DeadlineDocument>, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             let now = date(now_ms);
             Ok(self
                 .deadlines()
@@ -663,6 +664,7 @@ impl SagaDispatchStore for MongoSagaStore {
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             match self
                 .leases()
                 .find_one_and_update(
@@ -687,6 +689,7 @@ impl SagaDispatchStore for MongoSagaStore {
         until_ms: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             let result = self
                 .leases()
                 .update_one(
@@ -705,6 +708,7 @@ impl SagaDispatchStore for MongoSagaStore {
         owner: &'a str,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             self.leases()
                 .delete_one(doc! { "_id": saga_id, "owner": owner })
                 .await

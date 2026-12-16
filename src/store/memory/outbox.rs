@@ -98,6 +98,9 @@ impl OutboxStore for MemoryOutbox {
         lease: Duration,
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>> {
+        if let Err(e) = crate::store::require_claim_owner(owner) {
+            return Box::pin(std::future::ready(Err(e)));
+        }
         let now = self.0.now_ms();
         let until = after(now, lease);
         let mut data = self.0.data();

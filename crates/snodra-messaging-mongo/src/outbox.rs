@@ -178,6 +178,7 @@ impl OutboxStore for MongoOutboxStore {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>> {
         Box::pin(async move {
+            snodra_messaging::store::require_claim_owner(owner)?;
             let mut won: Vec<OutboxDocument> = Vec::new();
             while won.len() < limit {
                 let at = self.now();
