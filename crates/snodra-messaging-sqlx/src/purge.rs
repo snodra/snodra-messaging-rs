@@ -17,6 +17,17 @@ pub(crate) const BATCH: u64 = 1000;
 
 /// Deletes the rows of `table` (primary key `key`) matching `condition` (one `?`: `before`, epoch
 /// milliseconds), [`BATCH`] at a time; how many went.
+/// `stmt` with its bound `before` once per `?` of the dialect's statement (PostgreSQL repeats
+/// the condition).
+fn bound(db: &Db, stmt: Stmt, before: i64) -> Stmt {
+    match db.dialect() {
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => stmt.time("before", before).time("before", before),
+        #[cfg(feature = "mysql")]
+        Dialect::MySql => stmt.time("before", before),
+    }
+}
+
 pub(crate) async fn batched(
     db: &Db,
     table: &'static str,
@@ -26,8 +37,10 @@ pub(crate) async fn batched(
 ) -> Result<u64, StoreError> {
     let sql = match db.dialect() {
         #[cfg(feature = "postgres")]
+        // The condition again outside the subquery: a row updated after the subquery chose it
+        // (and the delete waited on its lock) no longer matches, and is kept.
         Dialect::Postgres => format!(
-            "DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM {table} WHERE {condition} LIMIT {BATCH})"
+            "DELETE FROM {table} WHERE {key} IN (SELECT {key} FROM {table} WHERE {condition} LIMIT {BATCH}) AND {condition}"
         ),
         #[cfg(feature = "mysql")]
         Dialect::MySql => {
@@ -40,7 +53,7 @@ pub(crate) async fn batched(
         let mut t = db.own().await?;
         let result = t
             .conn()
-            .execute(Stmt::built(sql.clone()).time("before", before))
+            .execute(bound(db, Stmt::built(sql.clone()), before))
             .await;
         let n = t.finish(result).await?;
         total += n;

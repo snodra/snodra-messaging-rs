@@ -19,6 +19,7 @@ use snodra_messaging::store::{
 };
 use snodra_messaging::time::now_ms;
 use snodra_messaging_sqlx::{SqlxSettings, SqlxStore, SqlxTxExt};
+use sqlx::AssertSqlSafe;
 use support::{Kind, Raw, Server};
 
 fn entry(id: &str) -> OutboxEntry {
@@ -496,6 +497,86 @@ async fn schema(kind: Kind) {
     }
 }
 
+/// B16: the purge deletes only rows that still match its condition at delete time. Session A
+/// updates an expired external call (it was settled again just now) and holds it uncommitted; the
+/// purge chose the row and waits on A's lock; A commits: the row is kept.
+async fn purge_rechecks(kind: Kind) {
+    let server = Server::of(kind).await;
+    let (store, raw) = server.store().await;
+    let old = raw.at("2020-01-01 00:00:00.000");
+    let hash = "e".repeat(64);
+    raw.exec(&format!("INSERT INTO snodra_external_calls (id_hash, id, status, attempts, updated_at) VALUES ('{hash}', 'c-busy', 'SUCCEEDED', 1, {old})")).await;
+    let now = raw.at(&chrono::Utc::now()
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string());
+    let update =
+        format!("UPDATE snodra_external_calls SET updated_at = {now} WHERE id_hash = '{hash}'");
+    let purged = match &raw {
+        Raw::Pg(pool) => {
+            let mut a = pool.begin().await.unwrap();
+            sqlx::raw_sql(AssertSqlSafe(update))
+                .execute(&mut *a)
+                .await
+                .unwrap();
+            let config = Config::new("purge", "static://127.0.0.1:1");
+            let purge = tokio::spawn({
+                let store = store.clone();
+                async move { store.purge_expired(&config).await.unwrap() }
+            });
+            wait_for_a_lock_wait(&raw).await;
+            a.commit().await.unwrap();
+            purge.await.unwrap()
+        }
+        Raw::My(pool) => {
+            let mut a = pool.begin().await.unwrap();
+            sqlx::raw_sql(AssertSqlSafe(update))
+                .execute(&mut *a)
+                .await
+                .unwrap();
+            let config = Config::new("purge", "static://127.0.0.1:1");
+            let purge = tokio::spawn({
+                let store = store.clone();
+                async move { store.purge_expired(&config).await.unwrap() }
+            });
+            wait_for_a_lock_wait(&raw).await;
+            a.commit().await.unwrap();
+            purge.await.unwrap()
+        }
+    };
+    assert_eq!(
+        purged, 0,
+        "the row was updated while the purge waited: kept"
+    );
+    assert_eq!(raw.count("snodra_external_calls").await, 1);
+}
+
+/// Until a statement of the database waits on a row lock.
+async fn wait_for_a_lock_wait(raw: &Raw) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let waiting: i64 = match raw {
+            Raw::Pg(pool) => sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            Raw::My(pool) => sqlx::query_scalar("SELECT count(*) FROM performance_schema.data_lock_waits")
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+        };
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the purge never waited on the lock"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Every table's retention, nothing pending or live purged; the outbox and idempotency retentions
 /// are the config's (`SNODRA_OUTBOX_RETENTION_MS`, `SNODRA_IDEMPOTENCY_RETENTION_MS`).
 async fn purge(kind: Kind) {
@@ -866,6 +947,11 @@ both!(
     purge,
     postgres_purge_keeps_what_is_pending_or_live,
     mysql_purge_keeps_what_is_pending_or_live
+);
+both!(
+    purge_rechecks,
+    postgres_the_purge_keeps_a_row_updated_while_it_waits,
+    mysql_the_purge_keeps_a_row_updated_while_it_waits
 );
 both!(
     concurrency,
