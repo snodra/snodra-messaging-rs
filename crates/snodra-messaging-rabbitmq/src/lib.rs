@@ -302,6 +302,11 @@ impl EventStore for RabbitEventStore {
         &'a self,
         event: &'a OutgoingEvent,
     ) -> BoxFuture<'a, Result<(), EventStoreError>> {
+        if event.source.is_empty() {
+            return Box::pin(std::future::ready(Err(EventStoreError::Invalid(
+                "the event has no source".into(),
+            ))));
+        }
         Box::pin(self.publisher.publish(event))
     }
 
@@ -310,6 +315,7 @@ impl EventStore for RabbitEventStore {
         spec: SubscriptionSpec,
     ) -> BoxFuture<'_, Result<Box<dyn Subscription>, EventStoreError>> {
         Box::pin(async move {
+            needs_name_and_source(&spec)?;
             let member = uuid::Uuid::new_v4().simple().to_string();
             let mut subscription =
                 RabbitSubscription::join(self.broker.clone(), &spec, &member, self.offset_store)
@@ -324,6 +330,7 @@ impl EventStore for RabbitEventStore {
         &self,
         spec: &SubscriptionSpec,
     ) -> Result<Box<dyn SubscriptionAdmin>, EventStoreError> {
+        needs_name_and_source(spec)?;
         let management = self
             .management
             .clone()
@@ -345,6 +352,16 @@ impl EventStore for RabbitEventStore {
     fn browser(&self) -> Option<Arc<dyn EventBrowser>> {
         Some(Arc::clone(&self.browser) as Arc<dyn EventBrowser>)
     }
+}
+
+/// An empty subscription name or source is invalid (every add-on's text).
+fn needs_name_and_source(spec: &SubscriptionSpec) -> Result<(), EventStoreError> {
+    if spec.name.is_empty() || spec.source.is_empty() {
+        return Err(EventStoreError::Invalid(
+            "a subscription needs a name and a source".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -376,6 +393,43 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// An empty name or source is invalid on every add-on: a subscribe, an admin, a publish.
+    #[tokio::test]
+    async fn an_empty_name_or_source_is_invalid() {
+        let store = RabbitEventStore::new(
+            RabbitConfig::new("127.0.0.1:1").management("http://127.0.0.1:1"),
+        )
+        .unwrap();
+        for (name, source) in [("", "snodra.events"), ("svc.p", ""), ("", "")] {
+            let spec = SubscriptionSpec {
+                name: name.into(),
+                source: source.into(),
+            };
+            assert!(
+                matches!(store.subscribe(spec.clone()).await.err(),
+                    Some(EventStoreError::Invalid(m)) if m == "a subscription needs a name and a source"),
+                "subscribe {name:?} {source:?}"
+            );
+            assert!(
+                matches!(store.admin(&spec).err(),
+                    Some(EventStoreError::Invalid(m)) if m == "a subscription needs a name and a source"),
+                "admin {name:?} {source:?}"
+            );
+        }
+        let event = OutgoingEvent {
+            source: String::new(),
+            id: "e-1".into(),
+            type_name: "t.E".into(),
+            key: None,
+            headers: Default::default(),
+            payload: b"{}".to_vec(),
+        };
+        assert!(matches!(
+            store.publish(&event).await,
+            Err(EventStoreError::Invalid(m)) if m == "the event has no source"
+        ));
     }
 
     #[test]

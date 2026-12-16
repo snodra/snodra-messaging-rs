@@ -679,6 +679,16 @@ pub(crate) fn consumer_config(
     config
 }
 
+/// An empty subscription name or source is invalid (every add-on's text).
+fn needs_name_and_source(spec: &SubscriptionSpec) -> Result<(), EventStoreError> {
+    if spec.name.is_empty() || spec.source.is_empty() {
+        return Err(EventStoreError::Invalid(
+            "a subscription needs a name and a source".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn failed(e: impl std::fmt::Display) -> EventStoreError {
     EventStoreError::Failed(format!("kafka: {e}"))
 }
@@ -704,6 +714,7 @@ impl EventStore for KafkaEventStore {
         spec: SubscriptionSpec,
     ) -> BoxFuture<'_, Result<Box<dyn Subscription>, EventStoreError>> {
         Box::pin(async move {
+            needs_name_and_source(&spec)?;
             let subscription = KafkaSubscription::join(
                 &self.config.bootstrap_servers,
                 &spec.name,
@@ -720,6 +731,7 @@ impl EventStore for KafkaEventStore {
         &self,
         spec: &SubscriptionSpec,
     ) -> Result<Box<dyn SubscriptionAdmin>, EventStoreError> {
+        needs_name_and_source(spec)?;
         Ok(Box::new(KafkaAdmin::new(
             &self.config.bootstrap_servers,
             &spec.name,
@@ -759,6 +771,28 @@ mod tests {
             assert!(
                 matches!(store.compare(bad, "7"), Err(EventStoreError::Invalid(_))),
                 "{bad}"
+            );
+        }
+    }
+
+    /// An empty name or source is invalid on every add-on: a subscribe and an admin.
+    #[tokio::test]
+    async fn an_empty_name_or_source_is_invalid() {
+        let store = KafkaEventStore::new(KafkaConfig::new("127.0.0.1:1")).unwrap();
+        for (name, source) in [("", "snodra.events"), ("svc.p", ""), ("", "")] {
+            let spec = SubscriptionSpec {
+                name: name.into(),
+                source: source.into(),
+            };
+            assert!(
+                matches!(store.subscribe(spec.clone()).await.err(),
+                    Some(EventStoreError::Invalid(m)) if m == "a subscription needs a name and a source"),
+                "subscribe {name:?} {source:?}"
+            );
+            assert!(
+                matches!(store.admin(&spec).err(),
+                    Some(EventStoreError::Invalid(m)) if m == "a subscription needs a name and a source"),
+                "admin {name:?} {source:?}"
             );
         }
     }
