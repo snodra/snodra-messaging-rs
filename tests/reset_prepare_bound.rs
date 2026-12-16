@@ -123,8 +123,12 @@ async fn a_prepare_refuses_while_a_handler_ignoring_its_cancellation_still_runs(
     // Released however the test ends: the runtime cannot shut down while the handler blocks.
     let _release = Release(Arc::clone(&release));
     let blocking = Arc::clone(&release);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let handled_id: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let app = app(&hub, &stores, Arc::clone(&started), move || {
         let release = Arc::clone(&blocking);
+        counted.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             // Blocking work in the handler's own body: no await, so an abort of its task
             // cannot stop it.
@@ -134,7 +138,8 @@ async fn a_prepare_refuses_while_a_handler_ignoring_its_cancellation_still_runs(
         })
     })
     .await;
-    stores.publish(&Slow { n: 1 }, Some("k")).await.unwrap();
+    let id = stores.publish(&Slow { n: 1 }, Some("k")).await.unwrap();
+    *handled_id.lock().unwrap() = Some(id);
     until("the handler runs", || started.load(Ordering::SeqCst)).await;
 
     let arrived = Instant::now();
@@ -172,16 +177,54 @@ async fn a_prepare_refuses_while_a_handler_ignoring_its_cancellation_still_runs(
         "{second:?}"
     );
 
-    release.store(true, Ordering::SeqCst);
-    let finished = hub
-        .control(app.instance_id(), request(finish("op-1")))
-        .await
-        .unwrap();
+    // The finish is answered while the handler still blocks: the restart never waits for it.
+    let finished = tokio::time::timeout(
+        Duration::from_secs(5),
+        hub.control(app.instance_id(), request(finish("op-1"))),
+    )
+    .await
+    .expect("the finish is answered while the handler still runs")
+    .unwrap();
     assert!(
         matches!(finished.result, Some(control_reply::Result::Ok(_))),
         "{finished:?}"
     );
     assert_eq!(lock_holder(&stores).await, None);
+    // Another control request is answered too.
+    let paused = tokio::time::timeout(
+        Duration::from_secs(5),
+        hub.control(
+            app.instance_id(),
+            request(Action::Pause(proto::ProcessorPause {})),
+        ),
+    )
+    .await
+    .expect("a later control request is answered")
+    .unwrap();
+    assert!(
+        matches!(paused.result, Some(control_reply::Result::Ok(_))),
+        "{paused:?}"
+    );
+    hub.control(
+        app.instance_id(),
+        request(Action::Resume(proto::ProcessorResume {})),
+    )
+    .await
+    .unwrap();
+
+    // Once the handler returns the processor starts again (on a later poll): the record, never
+    // acknowledged, comes again.
+    let id = handled_id.lock().unwrap().clone().expect("the record's id");
+    release.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while calls.load(Ordering::SeqCst) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the processor never started again"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    until("the record is handled", || stores.processed(&id)).await;
     app.shutdown().await;
     hub.shutdown();
 }

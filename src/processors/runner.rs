@@ -366,14 +366,15 @@ impl ProcessorRunner {
         }
     }
 
-    /// Starts a consumer unless one runs (one that ended by itself is started again).
+    /// Starts a consumer unless one runs (one that ended by itself is started again). One told to
+    /// stop whose handler still runs (it ignored its cancellation) is never waited for: nothing
+    /// starts, and a later poll ([`CONTROL_POLL`]) starts the consumer once it ended.
     async fn start_consumer(&self) {
         let mut run = self.run.lock().await;
-        // One told to stop that did not yet (its handler ignored the cancellation) is waited for.
-        if run
-            .as_ref()
-            .is_some_and(|r| !r.task.is_finished() && !r.stop.is_cancelled())
-        {
+        if run.as_ref().is_some_and(|r| !r.task.is_finished()) {
+            if run.as_ref().is_some_and(|r| r.stop.is_cancelled()) {
+                tracing::info!(processor = %self.name(), "the previous consumer's handler still runs: the processor starts once it returned");
+            }
             return;
         }
         if let Some(ended) = run.take() {
