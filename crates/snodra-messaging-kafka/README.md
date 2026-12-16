@@ -28,7 +28,7 @@ and `KafkaExternalSource` reads a partner's own topic into the service's events.
 
 ```toml
 [dependencies]
-snodra-messaging-kafka = "0.16"
+snodra-messaging-kafka = "0.17"
 ```
 
 It needs Rust 1.99 or later and depends on `snodra-messaging` of the same version and on `rdkafka`, which builds

@@ -82,13 +82,13 @@ them are indistinguishable in front of the server and on the event store.
 
 ```toml
 [dependencies]
-snodra-messaging = "0.16"
+snodra-messaging = "0.17"
 
 # One event store and one message store, when the service publishes or handles events:
-snodra-messaging-kafka = "0.16"      # Kafka event store, and partner topics
-snodra-messaging-rabbitmq = "0.16"   # RabbitMQ Streams event store
-snodra-messaging-mongo = "0.16"      # MongoDB message store
-snodra-messaging-sqlx = "0.16"       # SQL message store (PostgreSQL, MySQL)
+snodra-messaging-kafka = "0.17"      # Kafka event store, and partner topics
+snodra-messaging-rabbitmq = "0.17"   # RabbitMQ Streams event store
+snodra-messaging-mongo = "0.17"      # MongoDB message store
+snodra-messaging-sqlx = "0.17"       # SQL message store (PostgreSQL, MySQL)
 ```
 
 All six crates are on crates.io (`snodra-messaging-macros` is the derive, pulled in by the core); no git dependency

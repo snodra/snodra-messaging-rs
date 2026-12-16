@@ -28,7 +28,7 @@ Snodra library stay readable without a migration.
 
 ```toml
 [dependencies]
-snodra-messaging-mongo = "0.16"
+snodra-messaging-mongo = "0.17"
 mongodb = "3"
 ```
 

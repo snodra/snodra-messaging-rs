@@ -27,7 +27,7 @@ and never depends on this one.
 
 ```toml
 [dependencies]
-snodra-messaging = "0.16"   # brings the derive; do not depend on snodra-messaging-macros
+snodra-messaging = "0.17"   # brings the derive; do not depend on snodra-messaging-macros
 ```
 
 The derive's output names the core crate as `snodra_messaging`, so a service depends on `snodra-messaging` under that
