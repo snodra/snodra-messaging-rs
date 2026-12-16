@@ -93,20 +93,26 @@ impl Management {
         serde_json::from_slice(&body).map_err(|e| unavailable(format!("not JSON: {e}")))
     }
 
-    /// Whether the broker collects the metrics the consumer list comes from. Observed on
-    /// RabbitMQ 4.4: with `management.disable_stats = true` or
-    /// `management_agent.disable_metrics_collector = true`, the overview reports
-    /// `disable_stats: true` and the consumer list answers HTTP 400 ("Stats in management UI are
-    /// disabled on this node"); both fail here, never "nobody reads".
+    /// Whether the broker collects the metrics the consumer list comes from: neither
+    /// `disable_stats` nor `disable_metrics_collector` of the overview is true (every Snodra
+    /// library reads both, and either is enough). Observed on RabbitMQ 4.4: with
+    /// `management.disable_stats = true` or `management_agent.disable_metrics_collector = true`,
+    /// the consumer list answers HTTP 400 ("Stats in management UI are disabled on this node"); a
+    /// switch that is not a boolean fails here, never "nobody reads".
     pub async fn stats_enabled(&self) -> Result<bool, EventStoreError> {
         let overview = self.get("overview").await?;
-        match overview.get("disable_stats") {
-            Some(Value::Bool(disabled)) => Ok(!disabled),
-            None => Ok(true),
-            Some(other) => Err(EventStoreError::Failed(format!(
-                "the RabbitMQ management API's overview: disable_stats is {other}"
-            ))),
+        for switch in ["disable_stats", "disable_metrics_collector"] {
+            match overview.get(switch) {
+                Some(Value::Bool(true)) => return Ok(false),
+                Some(Value::Bool(false)) | None => {}
+                Some(other) => {
+                    return Err(EventStoreError::Failed(format!(
+                        "the RabbitMQ management API's overview: {switch} is {other}"
+                    )));
+                }
+            }
         }
+        Ok(true)
     }
 
     /// Every stream consumer of the virtual host. Fails (never "nobody") on an answer of
@@ -381,6 +387,39 @@ mod tests {
                     ),
                     "an untrusted answer gave members"
                 );
+            }
+        }
+
+        /// Either metrics switch drops replay: `disable_stats` or `disable_metrics_collector`;
+        /// a value that is not a boolean fails.
+        #[tokio::test]
+        async fn either_metrics_switch_turns_the_stats_off() {
+            for (overview, enabled) in [
+                (serde_json::json!({"disable_stats": false}), Some(true)),
+                (serde_json::json!({}), Some(true)),
+                (serde_json::json!({"disable_stats": true}), Some(false)),
+                (
+                    serde_json::json!({"disable_metrics_collector": true}),
+                    Some(false),
+                ),
+                (
+                    serde_json::json!({"disable_stats": false, "disable_metrics_collector": true}),
+                    Some(false),
+                ),
+                (
+                    serde_json::json!({"disable_metrics_collector": "yes"}),
+                    None,
+                ),
+            ] {
+                let server = api(overview.clone(), ResponseTemplate::new(200)).await;
+                let got = management(&server).stats_enabled().await;
+                match enabled {
+                    Some(e) => assert_eq!(got.ok(), Some(e), "{overview}"),
+                    None => assert!(
+                        matches!(got, Err(EventStoreError::Failed(_))),
+                        "{overview}: {got:?}"
+                    ),
+                }
             }
         }
 
