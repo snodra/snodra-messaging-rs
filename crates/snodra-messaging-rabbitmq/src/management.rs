@@ -3,16 +3,12 @@
 //! reset's refusal, the lag view's members) and which subscriptions read a source.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use serde_json::Value;
 use snodra_messaging::event_store::EventStoreError;
 
 use crate::config;
 use crate::subscription::MEMBER_PROPERTY;
-
-/// The longest one request to the management API may take.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One stream consumer the management API lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +43,7 @@ impl Management {
         };
         let invalid = |e: String| EventStoreError::Invalid(format!("the management API: {e}"));
         let mut http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(m.timeout)
             .redirect(reqwest::redirect::Policy::none());
         if let Some(ca) = &m.ca_file {
             let pem = std::fs::read(ca)

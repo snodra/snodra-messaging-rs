@@ -23,7 +23,8 @@
 //!   not acknowledged are kept, and [`redeliver`] hands them out again ahead of the later ones.
 //! - **Pause** hands nothing out and asks for nothing more; the consumers stay active, so the
 //!   partitions stay this subscription's.
-//! - **Status**: every [`OFFSETS_REFRESH`] a task of the subscription reads the head of each
+//! - **Status**: every status refresh (`SNODRA_RABBITMQ_STATUS_REFRESH_MS`, 5 s) a task of the
+//!   subscription reads the head of each
 //!   active partition (on connections of its own); [`segments`] reads what it last found.
 //! - **Errors**: a lost connection, or a partition stream deleted or moved, ends the
 //!   subscription: `next` fails (the caller subscribes again).
@@ -51,9 +52,6 @@ use crate::conn::{Broker, Chunk, Conn, Frame, Nodes, failed, lock};
 use crate::read;
 use crate::wire;
 
-/// How long the status refresher waits between two reads of the heads (at most every
-/// 5 s).
-pub const OFFSETS_REFRESH: Duration = Duration::from_secs(5);
 /// Until every active partition's head is known: how long between two reads.
 const OFFSETS_FIRST: Duration = Duration::from_millis(500);
 /// Deliveries waiting per partition above which no further chunk is asked for.
@@ -846,7 +844,7 @@ fn parse(position: &str) -> Result<u64, EventStoreError> {
         .map_err(|_| EventStoreError::Invalid(format!("position {position} is not an offset")))
 }
 
-/// Every [`OFFSETS_REFRESH`] (sooner until every active partition's head is known): the head of
+/// Every status refresh (sooner until every active partition's head is known): the head of
 /// each active partition, read on connections of the refresher's own.
 async fn refresh(
     mut nodes: Nodes,
@@ -854,6 +852,7 @@ async fn refresh(
     shared: Arc<Shared>,
     cancel: CancellationToken,
 ) {
+    let status_refresh = nodes.broker().config().status_refresh;
     loop {
         // The consumers' connections still answer: the client reads every frame on a task of
         // its own, and one it cannot decode (a chunk with sub-entries or compression, which
@@ -930,7 +929,7 @@ async fn refresh(
         }
         nodes.prune();
         let wait = if all_known {
-            OFFSETS_REFRESH
+            status_refresh
         } else {
             OFFSETS_FIRST
         };

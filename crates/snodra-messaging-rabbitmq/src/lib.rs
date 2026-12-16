@@ -181,13 +181,13 @@ mod wire;
 
 pub use admin::RabbitAdmin;
 pub use browser::{BROWSER_CONNECTION, CLOSE_GRACE, MAX_SUBSCRIPTIONS, RabbitBrowser};
-pub use config::{DEFAULT_HOST, DEFAULT_PORT, DEFAULT_TLS_PORT, Management, RabbitConfig};
-pub use management::REQUEST_TIMEOUT as MANAGEMENT_TIMEOUT;
+pub use config::{
+    DEFAULT_HOST, DEFAULT_MANAGEMENT_TIMEOUT, DEFAULT_PORT, DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_STATUS_REFRESH, DEFAULT_TLS_PORT, Management, RabbitConfig,
+};
 pub use publish::{MAX_FRAME, SEND_TIMEOUT};
 pub use read::QUIET;
-pub use subscription::{
-    MEMBER_PROPERTY, OFFSETS_REFRESH, READY_LIMIT, RabbitSubscription, StorePolicy,
-};
+pub use subscription::{MEMBER_PROPERTY, READY_LIMIT, RabbitSubscription, StorePolicy};
 pub use wire::{CONTENT_TYPE, HASH_SEED, KEY_ANNOTATION, partition_index};
 
 /// The name this add-on reports as the processors' event store.

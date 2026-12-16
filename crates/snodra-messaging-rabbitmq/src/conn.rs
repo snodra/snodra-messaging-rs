@@ -16,8 +16,6 @@ use tokio::sync::{mpsc, oneshot};
 use crate::config::RabbitConfig;
 use crate::wire;
 
-/// The longest one request on a connection may wait for its answer.
-pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest a connection's open or close may take.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// With a load balancer: how many connections through it may land on another node before the
@@ -161,10 +159,12 @@ pub(crate) struct Conn {
     /// A close was started on a task (at most one per connection).
     closing: AtomicBool,
     next_publisher: std::sync::atomic::AtomicU16,
+    /// The longest one request may wait for its answer (`RabbitConfig::request_timeout`).
+    request_timeout: Duration,
 }
 
 impl Conn {
-    async fn open(options: ClientOptions) -> Result<Conn, ClientError> {
+    async fn open(options: ClientOptions, request_timeout: Duration) -> Result<Conn, ClientError> {
         let client = Client::connect(options).await?;
         let routes = Arc::new(Routes::default());
         let handler_routes = Arc::clone(&routes);
@@ -195,10 +195,11 @@ impl Conn {
             next_sub: AtomicU8::new(0),
             closing: AtomicBool::new(false),
             next_publisher: std::sync::atomic::AtomicU16::new(0),
+            request_timeout,
         })
     }
 
-    /// Whether the connection answers a request within [`REQUEST_TIMEOUT`].
+    /// Whether the connection answers a request within its request timeout.
     ///
     /// The request is a query of an offset (on a stream this connection reads): its answer
     /// carries no text. The client's decoder panics on a frame split across reads when the frame
@@ -216,23 +217,24 @@ impl Conn {
             .client
             .query_offset("snodra-liveness".to_string(), &stream);
         matches!(
-            tokio::time::timeout(REQUEST_TIMEOUT, query).await,
+            tokio::time::timeout(self.request_timeout, query).await,
             Ok(Ok(_) | Err(ClientError::RequestError(_)))
         )
     }
 
-    /// `request` bounded by [`REQUEST_TIMEOUT`]. A connection that does not answer in time is
+    /// `request` bounded by the request timeout. A connection that does not answer in time is
     /// taken as gone (its subscriptions end, the next call opens another): the client reads
     /// every frame on one task, which its decoder stops on some frames (see `answers`).
     pub async fn timed<T>(
         &self,
         request: impl std::future::Future<Output = Result<T, ClientError>>,
     ) -> Result<T, ClientError> {
-        match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+        match tokio::time::timeout(self.request_timeout, request).await {
             Ok(answer) => answer,
             Err(_) => {
                 self.routes.close(&format!(
-                    "the connection gave no answer within {REQUEST_TIMEOUT:?}"
+                    "the connection gave no answer within {:?}",
+                    self.request_timeout
                 ));
                 Err(ClientError::ConnectionClosed)
             }
@@ -421,7 +423,12 @@ impl Broker {
 
     async fn open(&self, host: &str, port: u16) -> Result<Conn, EventStoreError> {
         let options = self.options(host, port)?;
-        match tokio::time::timeout(CONNECT_TIMEOUT, Conn::open(options)).await {
+        match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            Conn::open(options, self.config.request_timeout),
+        )
+        .await
+        {
             Ok(Ok(conn)) => Ok(conn),
             Ok(Err(e)) => Err(failed(format!("cannot connect to {host}:{port}: {e}"))),
             Err(_) => Err(failed(format!(
@@ -510,6 +517,11 @@ pub(crate) struct Nodes {
 }
 
 impl Nodes {
+    /// The broker these connections reach.
+    pub fn broker(&self) -> &Broker {
+        &self.broker
+    }
+
     pub fn new(broker: Broker) -> Nodes {
         Nodes {
             broker,

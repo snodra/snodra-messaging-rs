@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use snodra_messaging::env;
 use snodra_messaging::event_store::EventStoreError;
 use snodra_messaging::event_store::browse::BrowseSettings;
 
@@ -14,6 +15,12 @@ pub const DEFAULT_PORT: u16 = 5552;
 pub const DEFAULT_TLS_PORT: u16 = 5551;
 /// The host when none is configured.
 pub const DEFAULT_HOST: &str = "rabbitmq";
+/// `RabbitConfig::request_timeout` when nothing sets it.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// `RabbitConfig::status_refresh` when nothing sets it.
+pub const DEFAULT_STATUS_REFRESH: Duration = Duration::from_secs(5);
+/// `Management::timeout` when nothing sets it.
+pub const DEFAULT_MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The management HTTP API (the plugins `rabbitmq_management` and `rabbitmq_stream_management`,
 /// with metrics collection on: neither `management.disable_stats` nor
@@ -29,6 +36,9 @@ pub struct Management {
     pub password: Option<String>,
     /// PEM CA certificates an `https` API is verified against (besides the platform's roots).
     pub ca_file: Option<PathBuf>,
+    /// The longest one request to the API waits (`SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS`,
+    /// default 5 s, positive).
+    pub timeout: Duration,
 }
 
 impl std::fmt::Debug for Management {
@@ -38,6 +48,7 @@ impl std::fmt::Debug for Management {
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<hidden>"))
             .field("ca_file", &self.ca_file)
+            .field("timeout", &self.timeout)
             .finish()
     }
 }
@@ -85,8 +96,14 @@ pub struct RabbitConfig {
     /// the stream).
     pub offset_store: StorePolicy,
     /// The longest a publish waits for the broker's confirm; a connection that confirms nothing
-    /// in time is replaced.
+    /// in time is replaced (`SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS`, default 30 s).
     pub confirm_timeout: Duration,
+    /// The longest one request on a stream connection waits for its answer: one that does not
+    /// answer in time is taken as gone (`SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS`, default 10 s).
+    pub request_timeout: Duration,
+    /// How often a subscription reads the end of each active partition, once every end is known
+    /// (`SNODRA_RABBITMQ_STATUS_REFRESH_MS`, default 5 s).
+    pub status_refresh: Duration,
     /// The browser's sources (the first is the default) and bounds.
     pub browse: BrowseSettings,
 }
@@ -108,6 +125,8 @@ impl RabbitConfig {
             known_subscriptions: Vec::new(),
             offset_store: StorePolicy::default(),
             confirm_timeout: crate::publish::SEND_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            status_refresh: DEFAULT_STATUS_REFRESH,
             browse: BrowseSettings::default(),
         }
     }
@@ -126,10 +145,18 @@ impl RabbitConfig {
             .into_iter()
             .filter(|(name, _)| name.starts_with("SNODRA_RABBITMQ_"))
             .collect();
-        let get = |name: &str| {
-            vars.get(&format!("SNODRA_RABBITMQ_{name}"))
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
+        let lookup = |name: &str| vars.get(name).cloned();
+        let lookup: &dyn Fn(&str) -> Option<String> = &lookup;
+        let invalid = EventStoreError::Invalid;
+        let get = |name: &str| env::value(lookup, &format!("SNODRA_RABBITMQ_{name}"));
+        let flag = |name: &str| {
+            env::read_flag(lookup, &format!("SNODRA_RABBITMQ_{name}")).map_err(invalid)
+        };
+        let duration = |name: &str| {
+            env::read_duration(lookup, &format!("SNODRA_RABBITMQ_{name}_MS")).map_err(invalid)
+        };
+        let number = |name: &str| {
+            env::read_number(lookup, &format!("SNODRA_RABBITMQ_{name}")).map_err(invalid)
         };
         let list = |value: Option<String>| -> Vec<String> {
             value
@@ -148,9 +175,10 @@ impl RabbitConfig {
             config.hosts = hosts;
         }
         if let Some(port) = get("PORT") {
-            config.port = Some(port.parse().map_err(|_| {
-                EventStoreError::Invalid(format!("SNODRA_RABBITMQ_PORT is not a port: {port}"))
-            })?);
+            config.port =
+                Some(port.parse().map_err(|_| {
+                    invalid(format!("SNODRA_RABBITMQ_PORT is '{port}': not a port"))
+                })?);
         }
         if let Some(vhost) = get("VIRTUAL_HOST") {
             config.virtual_host = vhost;
@@ -161,12 +189,12 @@ impl RabbitConfig {
         if let Some(password) = secret(&vars, "PASSWORD")? {
             config.password = password;
         }
-        if let Some(tls) = get("TLS") {
-            config.tls = flag("SNODRA_RABBITMQ_TLS", &tls)?;
+        if let Some(tls) = flag("TLS")? {
+            config.tls = tls;
         }
         config.tls_ca_file = get("TLS_CA_FILE").map(PathBuf::from);
-        if let Some(lb) = get("LOAD_BALANCER") {
-            config.load_balancer = flag("SNODRA_RABBITMQ_LOAD_BALANCER", &lb)?;
+        if let Some(lb) = flag("LOAD_BALANCER")? {
+            config.load_balancer = lb;
         }
         if let Some(url) = get("MANAGEMENT_URL") {
             config.management = Some(Management {
@@ -174,30 +202,26 @@ impl RabbitConfig {
                 username: get("MANAGEMENT_USERNAME"),
                 password: secret(&vars, "MANAGEMENT_PASSWORD")?,
                 ca_file: get("MANAGEMENT_CA_FILE").map(PathBuf::from),
+                timeout: duration("MANAGEMENT_TIMEOUT")?.unwrap_or(DEFAULT_MANAGEMENT_TIMEOUT),
             });
         }
-        if let Some(n) = get("OFFSET_STORE_MESSAGES") {
-            config.offset_store.messages = n.parse().map_err(|_| {
-                EventStoreError::Invalid(format!(
-                    "SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES is not a number: {n}"
-                ))
-            })?;
+        if let Some(n) = number("OFFSET_STORE_MESSAGES")? {
+            config.offset_store.messages = n;
         }
-        if let Some(ms) = get("CONFIRM_TIMEOUT_MS") {
-            config.confirm_timeout = Duration::from_millis(ms.parse().map_err(|_| {
-                EventStoreError::Invalid(format!(
-                    "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS is not a number: {ms}"
-                ))
-            })?);
+        if let Some(d) = duration("CONFIRM_TIMEOUT")? {
+            config.confirm_timeout = d;
         }
-        if let Some(ms) = get("OFFSET_STORE_INTERVAL_MS") {
-            config.offset_store.interval = Duration::from_millis(ms.parse().map_err(|_| {
-                EventStoreError::Invalid(format!(
-                    "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS is not a number: {ms}"
-                ))
-            })?);
+        if let Some(d) = duration("OFFSET_STORE_INTERVAL")? {
+            config.offset_store.interval = d;
+        }
+        if let Some(d) = duration("REQUEST_TIMEOUT")? {
+            config.request_timeout = d;
+        }
+        if let Some(d) = duration("STATUS_REFRESH")? {
+            config.status_refresh = d;
         }
         config.known_subscriptions = list(get("KNOWN_SUBSCRIPTIONS"));
+        config.check_timings()?;
         Ok(config)
     }
 
@@ -240,6 +264,7 @@ impl RabbitConfig {
             username: None,
             password: None,
             ca_file: None,
+            timeout: DEFAULT_MANAGEMENT_TIMEOUT,
         });
         self
     }
@@ -378,17 +403,36 @@ impl RabbitConfig {
                 Some(_) => {}
             }
         }
-        if self.confirm_timeout.is_zero() {
-            return Err(EventStoreError::Invalid(
-                "the confirm timeout is at least 1 ms".into(),
-            ));
-        }
-        if self.offset_store.messages == 0 || self.offset_store.interval.is_zero() {
-            return Err(EventStoreError::Invalid(
-                "the offset store policy needs at least 1 message and 1 ms".into(),
-            ));
-        }
+        self.check_timings()?;
         self.browse.validate().map_err(EventStoreError::Invalid)
+    }
+
+    /// Every timing positive and the offset store's message count at least 1, each refusal
+    /// naming its variable.
+    fn check_timings(&self) -> Result<(), EventStoreError> {
+        let mut checks = vec![
+            ("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", self.confirm_timeout),
+            ("SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS", self.request_timeout),
+            ("SNODRA_RABBITMQ_STATUS_REFRESH_MS", self.status_refresh),
+            (
+                "SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS",
+                self.offset_store.interval,
+            ),
+        ];
+        if let Some(m) = &self.management {
+            checks.push(("SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS", m.timeout));
+        }
+        for (name, value) in checks {
+            if value.is_zero() {
+                return Err(EventStoreError::Invalid(format!("{name} must be positive")));
+            }
+        }
+        if self.offset_store.messages == 0 {
+            return Err(EventStoreError::Invalid(
+                "SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES must be at least 1".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -407,19 +451,10 @@ impl std::fmt::Debug for RabbitConfig {
             .field("known_subscriptions", &self.known_subscriptions)
             .field("offset_store", &self.offset_store)
             .field("confirm_timeout", &self.confirm_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .field("status_refresh", &self.status_refresh)
             .field("browse", &self.browse)
             .finish()
-    }
-}
-
-/// `true`/`false` (`1`/`0`, `yes`/`no`, any case).
-fn flag(name: &str, value: &str) -> Result<bool, EventStoreError> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => Ok(true),
-        "false" | "0" | "no" => Ok(false),
-        _ => Err(EventStoreError::Invalid(format!(
-            "{name} is not true or false: {value}"
-        ))),
     }
 }
 
@@ -449,7 +484,7 @@ fn secret(
     }
     Ok(vars
         .get(&format!("SNODRA_RABBITMQ_{name}"))
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .cloned())
 }
 
@@ -696,5 +731,79 @@ mod order {
             }
         );
         assert_eq!(RabbitConfig::new("r").offset_store, StorePolicy::default());
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn refused(pairs: &[(&str, &str)]) -> String {
+        match RabbitConfig::from_vars(vars(pairs)) {
+            Err(EventStoreError::Invalid(m)) => m,
+            other => panic!("{pairs:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_timings_have_their_shared_names_unit_forms_and_kotlins_defaults() {
+        let c = RabbitConfig::from_vars(vec![]).unwrap();
+        assert_eq!(c.request_timeout, Duration::from_secs(10));
+        assert_eq!(c.status_refresh, Duration::from_secs(5));
+        assert_eq!(c.confirm_timeout, Duration::from_secs(30));
+        let c = RabbitConfig::from_vars(vars(&[
+            ("SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS", "2500"),
+            ("SNODRA_RABBITMQ_STATUS_REFRESH", "2s"),
+            ("SNODRA_RABBITMQ_CONFIRM_TIMEOUT", "1m"),
+            ("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL", "3s"),
+            ("SNODRA_RABBITMQ_MANAGEMENT_URL", "http://r:15672"),
+            ("SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT", "7s"),
+        ]))
+        .unwrap();
+        assert_eq!(c.request_timeout, Duration::from_millis(2500));
+        assert_eq!(c.status_refresh, Duration::from_secs(2));
+        assert_eq!(c.confirm_timeout, Duration::from_secs(60));
+        assert_eq!(c.offset_store.interval, Duration::from_secs(3));
+        assert_eq!(
+            c.management.as_ref().unwrap().timeout,
+            Duration::from_secs(7)
+        );
+        let m = refused(&[
+            ("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", "30000"),
+            ("SNODRA_RABBITMQ_CONFIRM_TIMEOUT", "30s"),
+        ]);
+        assert!(
+            m.contains("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS and SNODRA_RABBITMQ_CONFIRM_TIMEOUT are both set"),
+            "{m}"
+        );
+        for (name, value) in [
+            ("SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS", "0"),
+            ("SNODRA_RABBITMQ_STATUS_REFRESH_MS", "0"),
+            ("SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES", "0"),
+            ("SNODRA_RABBITMQ_CONFIRM_TIMEOUT", "PT5S"),
+        ] {
+            let m = refused(&[(name, value)]);
+            assert!(m.contains(name), "{name}={value}: {m}");
+        }
+    }
+
+    #[test]
+    fn booleans_take_every_shared_form_and_blank_is_unset() {
+        for (value, on) in [("on", true), ("OFF", false), ("Yes", true), ("0", false)] {
+            let c =
+                RabbitConfig::from_vars(vars(&[("SNODRA_RABBITMQ_LOAD_BALANCER", value)])).unwrap();
+            assert_eq!(c.load_balancer, on, "{value}");
+        }
+        let c = RabbitConfig::from_vars(vars(&[
+            ("SNODRA_RABBITMQ_TLS", " "),
+            ("SNODRA_RABBITMQ_PASSWORD", ""),
+            ("SNODRA_RABBITMQ_PORT", ""),
+            ("SNODRA_RABBITMQ_MANAGEMENT_URL", " "),
+        ]))
+        .unwrap();
+        assert!(!c.tls && c.management.is_none() && c.port.is_none());
+        assert_eq!(c.password, "guest");
     }
 }

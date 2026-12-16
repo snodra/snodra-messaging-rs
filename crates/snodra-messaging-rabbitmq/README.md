@@ -74,16 +74,22 @@ let app = SnodraMessaging::builder(Config::from_env()?)
 | `SNODRA_RABBITMQ_VIRTUAL_HOST` | `/` | |
 | `SNODRA_RABBITMQ_USERNAME` | `guest` | |
 | `SNODRA_RABBITMQ_PASSWORD` / `_PASSWORD_FILE` | `guest` | the password, or a file holding it (the file wins) |
-| `SNODRA_RABBITMQ_TLS` | false | TLS (rustls) to every node |
+| `SNODRA_RABBITMQ_TLS` | false | TLS (rustls) to every node (`true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`) |
 | `SNODRA_RABBITMQ_TLS_CA_FILE` | none | PEM CA certificates the nodes are verified against; required with TLS |
 | `SNODRA_RABBITMQ_LOAD_BALANCER` | false | the hosts are a load balancer: connect through it until it lands on the node needed |
-| `SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS` | 30000 | the longest a publish waits for its confirm |
+| `SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS` | 30000 (30s) | the longest a publish waits for its confirm |
+| `SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS` | 10000 (10s) | the longest one request on a stream connection waits; one that does not answer is replaced |
+| `SNODRA_RABBITMQ_STATUS_REFRESH_MS` | 5000 (5s) | how often a subscription reads the end of each active partition |
 | `SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES` | 10000 | store a subscription's position every so many acknowledgements... |
-| `SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS` | 5000 | ...or this often, whichever comes first |
+| `SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS` | 5000 (5s) | ...or this often, whichever comes first |
 | `SNODRA_RABBITMQ_MANAGEMENT_URL` | none | the management API (no credentials in it): declares `replay`, lists live subscriptions |
 | `SNODRA_RABBITMQ_MANAGEMENT_USERNAME` / `_PASSWORD` / `_PASSWORD_FILE` | the stream user's | the file wins over the password |
 | `SNODRA_RABBITMQ_MANAGEMENT_CA_FILE` | none | PEM CA certificates of an `https` management API |
+| `SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS` | 5000 (5s) | the longest one management API request waits |
 | `SNODRA_RABBITMQ_KNOWN_SUBSCRIPTIONS` | none | subscription names the browser's lag view always lists |
+
+Each `_MS` duration also takes its unit form, the name without `_MS` (`SNODRA_RABBITMQ_CONFIRM_TIMEOUT=30s`), never
+both; a blank variable is unset; every duration is positive.
 
 The source and its dead-letter source are the core `Config`'s (`SNODRA_EVENTS_SOURCE`, `<source>.dlt`). Passwords
 never appear in `Debug` output or logs, and the store never connects unverified.
