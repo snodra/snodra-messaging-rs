@@ -84,6 +84,11 @@ pub struct Notice {
     pub hub_id: String,
 }
 
+/// `ms` after the Unix epoch, or `None` when this platform's `SystemTime` cannot hold it.
+fn retire_at(ms: u64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
+}
+
 impl Notice {
     pub(crate) fn of(notice: proto::Notice, hub_id: String) -> Notice {
         Notice {
@@ -96,7 +101,7 @@ impl Notice {
             retire_at: u64::try_from(notice.retire_at_ms)
                 .ok()
                 .filter(|ms| *ms > 0)
-                .map(|ms| UNIX_EPOCH + Duration::from_millis(ms)),
+                .and_then(retire_at),
             hub_id,
         }
     }
@@ -376,5 +381,22 @@ mod tests {
             "h".into(),
         );
         assert_eq!(n.retire_at, None);
+    }
+
+    /// The largest date a hub can send: a time this platform holds (Unix), or none where it holds
+    /// no such time (Windows counts 100 ns from 1601 in a u64), never a panic.
+    #[test]
+    fn the_largest_retirement_date_never_panics() {
+        let n = Notice::of(
+            proto::Notice {
+                retire_at_ms: i64::MAX,
+                ..Default::default()
+            },
+            "h".into(),
+        );
+        if let Some(at) = n.retire_at {
+            assert_eq!(crate::time::epoch_ms(at), i64::MAX);
+            assert!(!crate::time::rfc3339(crate::time::epoch_ms(at)).is_empty());
+        }
     }
 }
