@@ -325,7 +325,7 @@ The library needs **Snodra Server 0.8 or later**: it speaks that release's `hub.
 dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and refuses
 a `Register` without contracts, which this library declares for every handled command and query type and every
 consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
-the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.10.0`
+the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.11.1`
 (`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in
 another language that serves the same type must declare the same checked-in schema as this one
 ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
