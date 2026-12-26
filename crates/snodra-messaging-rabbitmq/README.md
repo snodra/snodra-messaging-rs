@@ -28,7 +28,7 @@ event browser.
 
 ```toml
 [dependencies]
-snodra-messaging-rabbitmq = "0.17"
+snodra-messaging-rabbitmq = "0.18"
 ```
 
 It needs Rust 1.99 or later and depends on `snodra-messaging` of the same version and on the pure-Rust
