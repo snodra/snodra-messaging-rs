@@ -73,7 +73,7 @@ them are indistinguishable in front of the server and on the event store.
   or subscription flag is `ALREADY_EXISTS` (so two services cannot own one command type), and a first message that is
   not a `Register` closes the stream. Each hub names itself in its ack (`hub_id`), so two `InProcessHub`s in one test
   are two hubs and the multi-hub path is exercised.
-- **Checked by tests anyone can run**: the 39 checks of the conformance runner against its reference service, which is
+- **Checked by tests anyone can run**: the 40 checks of the conformance runner against its reference service, which is
   built on an earlier release of `snodra-messaging`, 0.12.0
   ([snodra-conformance](https://github.com/snodra/snodra-conformance)), the event-store and message-store kits on every
   store add-on, and end-to-end tests against the real hub image.
