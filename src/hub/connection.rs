@@ -56,7 +56,7 @@
 //! The channel sends HTTP/2 keepalive pings (every 10 s, 5 s to answer, also while idle) so a
 //! one-way partition is noticed by the transport too, not only by the missing heartbeat echoes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -82,6 +82,7 @@ use super::auth::{
     AccessToken, AuthKind, AuthStatus, CertificateStatus, TokenProvider, TokenStats,
 };
 use super::mtls::{self, ClientIdentity, LoadError};
+use super::notice::{Notice, NoticeKey, Notices};
 use super::tls;
 
 /// The heartbeat period of a stream until its `RegisterAck` announces the hub's (the hub's
@@ -723,6 +724,8 @@ pub(crate) struct Hooks {
     pub refreshes_sent: Arc<AtomicU64>,
     /// Also keeps the newest refusal (all connections of the pool).
     pub latest_rejection: Arc<Mutex<Option<Sequenced>>>,
+    /// Where the hub's notices go once logged (counted, then the callbacks).
+    pub notices: Arc<Notices>,
 }
 
 impl HubConnection {
@@ -1502,10 +1505,12 @@ impl HubConnection {
         let unanswered = Arc::new(AtomicU32::new(0));
         let handshake_deadline = tokio::time::Instant::now() + self.settings.handshake_timeout;
         let mut handshake: Option<RegisterAck> = None;
+        // The notices logged on this stream (each contract and kind once per session).
+        let mut notices_logged = HashSet::new();
         loop {
             tokio::select! {
                 _ = self.cancel.cancelled() => {
-                    self.close_stream(tx, &mut stream).await;
+                    self.close_stream(tx, &mut stream, handshake.as_ref(), &mut notices_logged).await;
                     return Ok(());
                 }
                 rolled = async {
@@ -1520,7 +1525,7 @@ impl HubConnection {
                 } => {
                     if rolled {
                         self.rolling.store(true, Ordering::SeqCst);
-                        self.close_stream(tx, &mut stream).await;
+                        self.close_stream(tx, &mut stream, handshake.as_ref(), &mut notices_logged).await;
                         return Ok(());
                     }
                 }
@@ -1600,6 +1605,10 @@ impl HubConnection {
                         // Processor control: answered on this stream.
                         server_message::Message::Control(request) => {
                             self.forward(Inbound::Control { request, reply_to: reply_to.clone() }).await?
+                        }
+                        // Informational, before the ack as after it: logged, counted, passed on.
+                        server_message::Message::Notice(n) => {
+                            self.notice(n, handshake.as_ref(), &mut notices_logged);
                         }
                     },
                 },
@@ -1703,6 +1712,8 @@ impl HubConnection {
         &self,
         tx: mpsc::Sender<ClientMessage>,
         stream: &mut tonic::Streaming<proto::ServerMessage>,
+        handshake: Option<&RegisterAck>,
+        notices_logged: &mut HashSet<NoticeKey>,
     ) {
         // The senders are the live stream's and ours: with none left the buffer ends after the
         // messages still in it, and the transport ends the request.
@@ -1726,6 +1737,10 @@ impl HubConnection {
                         tracing::debug!(service = %self.service_name, address = %self.settings.address, "a request arrived while the stream was closing; the hub fails it when the stream ends");
                         continue;
                     }
+                    server_message::Message::Notice(n) => {
+                        self.notice(n, handshake, notices_logged);
+                        continue;
+                    }
                     server_message::Message::RegisterAck(_)
                     | server_message::Message::Heartbeat(_)
                     | server_message::Message::Control(_) => continue,
@@ -1738,6 +1753,38 @@ impl HubConnection {
         .await;
         if finished.is_err() {
             tracing::warn!(service = %self.service_name, address = %self.settings.address, "the hub did not finish the stream in time, closing it anyway");
+        }
+    }
+
+    /// A hub's `Notice` on the stream whose ack is `handshake` (`None` before it: the target stands
+    /// for the hub): logged at `warn` once per (kind, type, payload version, response version,
+    /// event) on the stream (`logged`), then handed to the pool's [`Notices`] (counted, then the
+    /// callbacks, off this loop). A kind this library does not know is `unknown`.
+    fn notice(
+        &self,
+        notice: proto::Notice,
+        handshake: Option<&RegisterAck>,
+        logged: &mut HashSet<NoticeKey>,
+    ) {
+        let hub = match handshake {
+            Some(ack) => hub_id(ack, &self.settings.address),
+            None => super::targets::target_id(&self.settings.address),
+        };
+        let notice = Notice::of(notice, hub);
+        if logged.insert(notice.key()) {
+            let retires = notice
+                .retire_at
+                .map(|at| {
+                    format!(
+                        " (retires at {})",
+                        crate::time::rfc3339(crate::time::epoch_ms(at))
+                    )
+                })
+                .unwrap_or_default();
+            tracing::warn!(service = %self.service_name, instance = %self.instance_id, hub = %notice.hub_id, kind = notice.kind.as_str(), r#type = %notice.type_name, "hub {} sent a {} notice for {}: {}{retires}", notice.hub_id, notice.kind, notice.contract(), notice.message);
+        }
+        if let Some(h) = self.hooks.get() {
+            h.notices.received(notice);
         }
     }
 

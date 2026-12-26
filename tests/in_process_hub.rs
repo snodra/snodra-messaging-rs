@@ -547,6 +547,56 @@ async fn a_processor_control_reaches_its_instance() {
     hub.shutdown();
 }
 
+/// A notice the hub sends to one instance reaches that instance's `on_notice` callback.
+#[tokio::test]
+async fn a_notice_reaches_its_instance() {
+    let hub = InProcessHub::start().expect("the hub starts");
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = Arc::clone(&heard);
+    let app = SnodraMessaging::builder(config("hub-notice", &hub.address()))
+        .await
+        .unwrap()
+        .command_handler::<Ping, _, _>(|ping, _| async move { Ok(Pong { echoed: ping.text }) })
+        .on_notice(move |n: &snodra_messaging::Notice| keep.lock().unwrap().push(n.clone()))
+        .start()
+        .await
+        .unwrap();
+    registered(&app).await;
+    hub.notify(
+        app.instance_id(),
+        proto::Notice {
+            kind: proto::NoticeKind::Deprecated as i32,
+            r#type: "hub.Ping".into(),
+            payload_version: 1,
+            response_version: 1,
+            message: "use hub.Ping v2".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    eventually("the notice is heard", async || {
+        heard.lock().unwrap().len() == 1
+    })
+    .await;
+    let n = heard.lock().unwrap()[0].clone();
+    assert_eq!(
+        (n.kind, n.type_name.as_str(), n.message.as_str()),
+        (
+            snodra_messaging::NoticeKind::Deprecated,
+            "hub.Ping",
+            "use hub.Ping v2"
+        )
+    );
+    let err = hub
+        .notify("no-such-instance", proto::Notice::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MessagingError::HubUnavailable(_)), "{err:?}");
+    app.shutdown().await;
+    hub.shutdown();
+}
+
 /// With the catalogue on, a request addresses the exact `(type, payload version, response
 /// version)` contract: a handler serving version 2 never receives a version 1 command, and the
 /// caller is `NO_HANDLER` naming the live contract.

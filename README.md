@@ -291,13 +291,41 @@ The service's own code works the dead letters and the pause as the hub's dashboa
 on) and `app.processor_control().pause("orders")` pauses the processor on every instance. It also works the parked
 saga events, which the dashboard does not: `app.saga_failures().retry(id)` applies a parked saga event once.
 
+## Hub notices
+
+A hub with the `snodra-catalog` add-on tells an instance when a contract it sends, serves or consumes is deprecated or
+breaks its type's compatibility policy (`ServerMessage.notice`). The library logs each one at WARN, once per (kind, type,
+payload version, response version, event) per stream session, naming the hub, the contract and the hub's message; counts it in
+`snodra_hub_client_notices_total{kind,type}` (`kind` = `deprecated`, `incompatible`, or `unknown` for a kind a later hub
+added); and hands it to every `on_notice` callback:
+
+```rust,no_run
+use snodra_messaging::{Config, MessagingError, NoticeKind, SnodraMessaging};
+
+# async fn run() -> Result<(), MessagingError> {
+let app = SnodraMessaging::builder(Config::from_env()?)
+    .await?
+    .on_notice(|notice| {
+        if notice.kind == NoticeKind::Deprecated {
+            eprintln!("{} v{} is deprecated: {} (retires {:?})", notice.type_name, notice.payload_version, notice.message, notice.retire_at);
+        }
+    })
+    .start()
+    .await?;
+# Ok(())
+# }
+```
+
+Callbacks run one notice at a time on a lane of their own, never on the stream's read loop; one that panics is logged
+and the stream goes on. A notice never stops the instance: it keeps working.
+
 ## Documentation
 
 The library needs **Snodra Server 0.8 or later**: it speaks that release's `hub.proto`, and a 0.7 hub reports a
 dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and refuses
 a `Register` without contracts, which this library declares for every handled command and query type and every
 consumed event type. A request for a version nobody serves is `NoHandler` with the hub's message in `detail`, naming
-the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.8.0`
+the versions that are live. The end-to-end tests run against `snodra/snodra-server:0.10.0`
 (`SNODRA_SERVER_IMAGE`). Rust generates its own schemas and the generators of the libraries differ, so a service in
 another language that serves the same type must declare the same checked-in schema as this one
 ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).

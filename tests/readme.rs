@@ -14,13 +14,14 @@ const CONTRIBUTING: &str =
 const COPYRIGHT: &str = "© 2026 Guilherme D'Amoreira.";
 const README_DOCTESTS: &str = "#[doc = include_str!(\"../README.md\")]";
 
-const REPOSITORY_SECTIONS: [&str; 10] = [
+const REPOSITORY_SECTIONS: [&str; 11] = [
     "What it is",
     "Install",
     "Add-ons",
     "A message type",
     "A handler",
     "An event",
+    "Hub notices",
     "Documentation",
     "Contributing",
     "Releases",

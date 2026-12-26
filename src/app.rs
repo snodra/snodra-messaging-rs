@@ -475,6 +475,23 @@ impl SnodraMessagingBuilder {
         self
     }
 
+    /// Calls `callback` with every hub notice: a hub with the snodra-catalog add-on telling this
+    /// instance that a contract it sends, serves or consumes is deprecated or breaks its type's
+    /// compatibility policy ([`Notice`](crate::Notice)). Every notice is logged at `warn` (once per
+    /// contract and kind per stream session) and counted in `snodra.hub.client.notices{kind,type}`
+    /// with or without a callback. May be called more than once: every callback hears every
+    /// notice, in registration order. The callbacks run one notice at a time, in arrival order
+    /// over every hub, on a blocking thread of their own lane, never on a stream's read loop: a
+    /// slow callback holds up only the notices behind it, and one that panics is logged and the
+    /// next notice is delivered as usual.
+    pub fn on_notice<F>(self, callback: F) -> Self
+    where
+        F: Fn(&crate::Notice) + Send + Sync + 'static,
+    {
+        self.hubs.on_notice(Arc::new(callback));
+        self
+    }
+
     pub fn command_handler<C, F, Fut>(mut self, handler: F) -> Self
     where
         C: Command,

@@ -71,6 +71,11 @@ pub const HUB_CLIENT_CERTIFICATE_ROTATIONS: &str = "snodra.hub.client.certificat
 pub const HUB_CLIENT_CREDENTIALS_REFRESHES_SENT: &str =
     "snodra.hub.client.credentials.refreshes.sent";
 
+/// `snodra_hub_client_notices_total{kind,type}`: the hubs' notices about a contract this
+/// instance uses (`kind`: `deprecated`, `incompatible`, `unknown`; `type`: the contract's message
+/// type).
+pub const HUB_CLIENT_NOTICES: &str = "snodra.hub.client.notices";
+
 /// The bucket boundaries of the duration histograms, in seconds (the hub's).
 pub const DURATION_BOUNDARIES: [f64; 15] = [
     0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
@@ -163,6 +168,7 @@ struct Instruments {
     events_consumed: Counter<u64>,
     handler_duration: Histogram<f64>,
     request_duration: Histogram<f64>,
+    notices: Counter<u64>,
 }
 
 /// What the library records on: the meter and its synchronous instruments. Cheap to clone.
@@ -208,6 +214,10 @@ impl Metrics {
                 .with_unit("s")
                 .with_boundaries(DURATION_BOUNDARIES.to_vec())
                 .with_description("Commands and queries sent through the hub, from the call to its result (retries included), per kind, type and outcome")
+                .build(),
+            notices: meter
+                .u64_counter(HUB_CLIENT_NOTICES)
+                .with_description("Notices received from the hubs about a contract this instance uses, per kind (deprecated, incompatible, unknown) and type")
                 .build(),
         };
         Metrics {
@@ -277,6 +287,18 @@ impl Metrics {
                 KeyValue::new("kind", kind),
                 KeyValue::new("type", type_name.to_string()),
                 KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+
+    /// One hub notice (`kind`: `deprecated`, `incompatible` or `unknown`) about the contract of
+    /// `type_name`, a type this instance uses: the hub sends notices only for those.
+    pub(crate) fn hub_notice(&self, kind: &'static str, type_name: &str) {
+        self.instruments.notices.add(
+            1,
+            &[
+                KeyValue::new("kind", kind),
+                KeyValue::new("type", type_name.to_string()),
             ],
         );
     }

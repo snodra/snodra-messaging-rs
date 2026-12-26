@@ -1,0 +1,252 @@
+//! Hub notices (`ServerMessage.notice`): a hub with the snodra-catalog add-on tells the instance
+//! something about a contract it uses (deprecated, incompatible with its type's compatibility
+//! policy). Informational: the instance logs it, counts it and keeps working.
+//!
+//! The connection logs each one at `warn` once per (kind, type, payload version, response
+//! version, event) per stream session (the hub sends one at most once per contract per session per
+//! hour), before its `RegisterAck` as after it, and hands it to [`Notices`]: counted in
+//! `snodra.hub.client.notices{kind,type}`, then queued for the callbacks
+//! ([`SnodraMessagingBuilder::on_notice`](crate::SnodraMessagingBuilder::on_notice)). The
+//! callbacks run on one task of their own, one notice at a time in arrival order over every hub,
+//! never on a stream's read loop; a callback that panics is logged and the next notice is
+//! delivered as usual.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::mpsc;
+
+use crate::metrics::Metrics;
+use crate::proto;
+
+/// What a hub notice is about (`Notice.kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    /// A contract this instance sends, serves or consumes is deprecated.
+    Deprecated,
+    /// A contract this instance registered breaks its type's compatibility policy.
+    Incompatible,
+    /// A kind this library does not know (a later hub), or none.
+    Unknown,
+}
+
+impl NoticeKind {
+    /// The kind of the raw `Notice.kind`: a value this library does not know, `UNSPECIFIED`
+    /// included, is [`Unknown`](Self::Unknown).
+    pub fn of(value: i32) -> NoticeKind {
+        match proto::NoticeKind::try_from(value) {
+            Ok(proto::NoticeKind::Deprecated) => NoticeKind::Deprecated,
+            Ok(proto::NoticeKind::Incompatible) => NoticeKind::Incompatible,
+            _ => NoticeKind::Unknown,
+        }
+    }
+
+    /// The `kind` label: `deprecated`, `incompatible` or `unknown`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeKind::Deprecated => "deprecated",
+            NoticeKind::Incompatible => "incompatible",
+            NoticeKind::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for NoticeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The hub told this instance something about a contract it uses. `response_version` is 0 for an
+/// event contract (`event`); `retire_at` is `None` without a retirement date. `hub_id` is the hub
+/// that sent it (its target as `host:port` before the stream's `RegisterAck`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    /// The contract's message type.
+    pub type_name: String,
+    pub payload_version: u32,
+    pub response_version: u32,
+    pub event: bool,
+    /// The hub's human-readable text.
+    pub message: String,
+    pub retire_at: Option<SystemTime>,
+    pub hub_id: String,
+}
+
+impl Notice {
+    pub(crate) fn of(notice: proto::Notice, hub_id: String) -> Notice {
+        Notice {
+            kind: NoticeKind::of(notice.kind),
+            type_name: notice.r#type,
+            payload_version: notice.payload_version,
+            response_version: notice.response_version,
+            event: notice.event,
+            message: notice.message,
+            retire_at: u64::try_from(notice.retire_at_ms)
+                .ok()
+                .filter(|ms| *ms > 0)
+                .map(|ms| UNIX_EPOCH + Duration::from_millis(ms)),
+            hub_id,
+        }
+    }
+
+    /// The contract as the log line names it: `event <type> v<n>`, or `<type> v<n> (response
+    /// v<m>)`.
+    pub(crate) fn contract(&self) -> String {
+        if self.event {
+            format!("event {} v{}", self.type_name, self.payload_version)
+        } else {
+            format!(
+                "{} v{} (response v{})",
+                self.type_name, self.payload_version, self.response_version
+            )
+        }
+    }
+
+    /// What a stream logs a notice once per.
+    pub(crate) fn key(&self) -> NoticeKey {
+        (
+            self.kind,
+            self.type_name.clone(),
+            self.payload_version,
+            self.response_version,
+            self.event,
+        )
+    }
+}
+
+/// (kind, type, payload version, response version, event).
+pub(crate) type NoticeKey = (NoticeKind, String, u32, u32, bool);
+
+/// A notice callback ([`SnodraMessagingBuilder::on_notice`](crate::SnodraMessagingBuilder::on_notice)).
+pub(crate) type NoticeCallback = Arc<dyn Fn(&Notice) + Send + Sync>;
+
+/// Where every connection of a pool hands its notices: counted, then delivered to the callbacks
+/// from one lane (see the module docs).
+pub(crate) struct Notices {
+    callbacks: Arc<RwLock<Vec<NoticeCallback>>>,
+    metrics: OnceLock<Metrics>,
+    /// The lane's queue; taken by [`close`](Self::close).
+    tx: Mutex<Option<mpsc::UnboundedSender<Notice>>>,
+    /// The lane's end of the queue until the first notice starts the lane.
+    rx: Mutex<Option<mpsc::UnboundedReceiver<Notice>>>,
+}
+
+impl Notices {
+    pub(crate) fn new() -> Notices {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Notices {
+            callbacks: Arc::default(),
+            metrics: OnceLock::new(),
+            tx: Mutex::new(Some(tx)),
+            rx: Mutex::new(Some(rx)),
+        }
+    }
+
+    /// One more callback for every later notice.
+    pub(crate) fn add(&self, callback: NoticeCallback) {
+        self.callbacks.write().unwrap().push(callback);
+    }
+
+    /// Where the notices are counted (the first call wins).
+    pub(crate) fn count_on(&self, metrics: &Metrics) {
+        let _ = self.metrics.set(metrics.clone());
+    }
+
+    /// On a stream's read loop: counts `notice` and queues it for the callbacks. Never blocks;
+    /// the first notice starts the callbacks' lane (inside the runtime of the read loop).
+    pub(crate) fn received(&self, notice: Notice) {
+        if let Some(metrics) = self.metrics.get() {
+            metrics.hub_notice(notice.kind.as_str(), &notice.type_name);
+        }
+        if let Some(rx) = self.rx.lock().unwrap().take() {
+            tokio::spawn(deliver(rx, Arc::clone(&self.callbacks)));
+        }
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(notice);
+        }
+    }
+
+    /// No notice is delivered after this; the lane ends once it has delivered the queued ones.
+    pub(crate) fn close(&self) {
+        self.tx.lock().unwrap().take();
+    }
+}
+
+/// The callbacks' lane: one notice at a time, in arrival order. The callbacks of a notice run on a
+/// blocking thread (a callback is synchronous code that may block), each one caught: a panic is
+/// logged here, and the next callback and the next notice go on as usual.
+async fn deliver(
+    mut rx: mpsc::UnboundedReceiver<Notice>,
+    callbacks: Arc<RwLock<Vec<NoticeCallback>>>,
+) {
+    while let Some(notice) = rx.recv().await {
+        let current = callbacks.read().unwrap().clone();
+        if current.is_empty() {
+            continue;
+        }
+        let kind = notice.kind;
+        let type_name = notice.type_name.clone();
+        let failures = tokio::task::spawn_blocking(move || {
+            current
+                .iter()
+                .enumerate()
+                .filter_map(|(i, callback)| {
+                    catch_unwind(AssertUnwindSafe(|| callback(&notice)))
+                        .err()
+                        .map(|panic| (i + 1, panic_message(&*panic)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        match failures {
+            Ok(failures) => {
+                for (position, message) in failures {
+                    tracing::warn!(callback = position, kind = kind.as_str(), r#type = %type_name, "hub notice callback {position} panicked on the {kind} notice for {type_name}: {message}");
+                }
+            }
+            // The runtime is shutting down.
+            Err(e) => {
+                tracing::debug!("hub notice callbacks not run: {e}");
+                break;
+            }
+        }
+    }
+}
+
+/// The text of a caught panic.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|m| m.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_this_library_does_not_know_is_unknown() {
+        assert_eq!(NoticeKind::of(1), NoticeKind::Deprecated);
+        assert_eq!(NoticeKind::of(2), NoticeKind::Incompatible);
+        assert_eq!(NoticeKind::of(0), NoticeKind::Unknown);
+        assert_eq!(NoticeKind::of(7), NoticeKind::Unknown);
+        assert_eq!(NoticeKind::of(-1), NoticeKind::Unknown);
+    }
+
+    #[test]
+    fn no_retirement_date_is_none() {
+        let n = Notice::of(
+            proto::Notice {
+                retire_at_ms: -5,
+                ..Default::default()
+            },
+            "h".into(),
+        );
+        assert_eq!(n.retire_at, None);
+    }
+}

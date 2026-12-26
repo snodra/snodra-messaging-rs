@@ -33,6 +33,8 @@
 //! catalogue off, as a hub started with it off has it: contracts and the version headers are
 //! ignored and every request is routed by type name at the implicit version 1/1.
 //!
+//! It sends a hub notice only when a test asks for one ([`InProcessHub::notify`]).
+//!
 //! Not implemented, because a test hub does not need them: consistent hashing on `routing_key`
 //! (an unkeyed round-robin per type picks the handler), permit-based queueing and flow control
 //! (requests are forwarded at once; `Permits` is ignored), the heartbeat eviction threshold
@@ -2326,6 +2328,39 @@ impl InProcessHub {
                     .remove(&control_id);
                 Err(MessagingError::Timeout(instance_id.to_string()))
             }
+        }
+    }
+
+    /// Sends `notice` to the instance `instance_id` on its stream, as a hub with the snodra-catalog
+    /// add-on does (a deprecated or incompatible contract it uses); the fixture sends none by
+    /// itself. `HubUnavailable` when the instance is not registered or has left.
+    pub async fn notify(
+        &self,
+        instance_id: &str,
+        notice: proto::Notice,
+    ) -> Result<(), MessagingError> {
+        let stream = self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(instance_id)
+            .map(|session| session.stream)
+            .ok_or_else(|| {
+                MessagingError::HubUnavailable(format!(
+                    "instance {instance_id} is not registered with the in-process hub"
+                ))
+            })?;
+        if self
+            .state
+            .send(stream, server(server_message::Message::Notice(notice)))
+            .await
+        {
+            Ok(())
+        } else {
+            Err(MessagingError::HubUnavailable(format!(
+                "instance {instance_id} left the in-process hub"
+            )))
         }
     }
 

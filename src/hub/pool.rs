@@ -102,6 +102,7 @@ use super::connection::{
     hub_id,
 };
 use super::mtls::{self, ClientIdentity};
+use super::notice::{NoticeCallback, Notices};
 use super::targets::{HubTargets, permit_share, rank_keyed, rank_round_robin, resolved_targets};
 use crate::proto::RegisterAck;
 
@@ -258,6 +259,8 @@ pub struct HubPool {
     refreshes_sent: Arc<AtomicU64>,
     /// The newest refusal by any hub (kept: members come and go).
     latest_rejection: Arc<Mutex<Option<Sequenced>>>,
+    /// The hubs' notices: counted and delivered to the callbacks (every member's).
+    notices: Arc<Notices>,
     changes: watch::Sender<u64>,
     /// The client certificate watch (mTLS only).
     certificate: Mutex<CertificateWatch>,
@@ -349,6 +352,7 @@ impl HubPool {
             in_flight: Arc::new(AtomicUsize::new(0)),
             refreshes_sent: Arc::new(AtomicU64::new(0)),
             latest_rejection: Arc::new(Mutex::new(None)),
+            notices: Arc::new(Notices::new()),
             changes,
             certificate: Mutex::new(CertificateWatch::default()),
             probes: Mutex::new(vec![]),
@@ -413,6 +417,12 @@ impl HubPool {
     #[doc(hidden)]
     pub fn set_roll_delay_source(&self, source: RollDelaySource) {
         *self.roll_delay.lock().unwrap() = source;
+    }
+
+    /// One more callback for every hub notice ([`Notices`]); see
+    /// [`SnodraMessagingBuilder::on_notice`](crate::SnodraMessagingBuilder::on_notice).
+    pub(crate) fn on_notice(&self, callback: NoticeCallback) {
+        self.notices.add(callback);
     }
 
     /// Turns the pool off before [`start`](Self::start): it never connects, and a send fails at
@@ -577,10 +587,12 @@ impl HubPool {
     /// live hubs), `snodra.hub.client.handlers.in.flight` ([`handlers_in_flight`]),
     /// `snodra.hub.client.credentials.refreshes.sent`, and with OAuth2
     /// `snodra.hub.client.token.fetches{result}`, with a client certificate
-    /// `snodra.hub.client.certificate.rotations`.
+    /// `snodra.hub.client.certificate.rotations`. The hubs' notices are counted on `metrics` from
+    /// now on (`snodra.hub.client.notices{kind,type}`, the first call's).
     ///
     /// [`handlers_in_flight`]: Self::handlers_in_flight
     pub fn observe(pool: &Arc<HubPool>, metrics: &Metrics) {
+        pool.notices.count_on(metrics);
         let meter = metrics.meter();
         let each = |read: fn(&HubPool, &dyn AsyncInstrument<u64>)| {
             let pool = Arc::downgrade(pool);
@@ -896,6 +908,7 @@ impl HubPool {
         }
         let members = self.members();
         futures::future::join_all(members.iter().map(|m| m.conn.shutdown())).await;
+        self.notices.close();
         // The token provider is the application's, shared by every hub; a `Sender` that outlives
         // the shutdown must not keep it polling the IdP.
         if let Some(provider) = &self.settings.token_provider {
@@ -1006,6 +1019,7 @@ impl HubPool {
             in_flight: Arc::clone(&self.in_flight),
             refreshes_sent: Arc::clone(&self.refreshes_sent),
             latest_rejection: Arc::clone(&self.latest_rejection),
+            notices: Arc::clone(&self.notices),
         });
         Arc::new(Member::new(conn))
     }

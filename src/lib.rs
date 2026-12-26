@@ -48,6 +48,7 @@ pub use error::MessagingError;
 pub use hub::Subscription;
 pub use hub::{CommandBus, QueryBus};
 pub use hub::{EventContext, QueryUpdateEmitter, SendOptions, StreamOptions, SubscriptionOptions};
+pub use hub::{Notice, NoticeKind};
 pub use identity::{Guard, Identity};
 pub use retry::RetryPolicy;
 pub use saga::{FailureReason, SagaCommandFailed, SagaContext, SagaDefinition};
