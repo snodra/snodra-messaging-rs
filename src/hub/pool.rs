@@ -826,12 +826,15 @@ impl HubPool {
             // No hub took it: wait for the live hubs to change, within the deadline. Every
             // handshake, lost stream and return to the routing signals `changes`; a pool of one
             // external connection hears of none, so it polls.
+            // Biased: a shutdown sets `shutdown_began` before `cancel`, and a waiter first polled
+            // after both must still say the app is shutting down.
             tokio::select! {
+                biased;
+                _ = self.shutdown_began.cancelled() => return Err(shutting_down(type_name)),
+                _ = self.cancel.cancelled() => return Err(self.unavailable()),
                 _ = changes.changed() => {}
                 _ = tokio::time::sleep(Duration::from_millis(10)), if self.external => {}
                 _ = tokio::time::sleep_until(deadline) => {}
-                _ = self.shutdown_began.cancelled() => return Err(shutting_down(type_name)),
-                _ = self.cancel.cancelled() => return Err(self.unavailable()),
             }
         }
     }
