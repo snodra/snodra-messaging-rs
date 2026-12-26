@@ -68,7 +68,8 @@ impl std::fmt::Display for NoticeKind {
 }
 
 /// The hub told this instance something about a contract it uses. `response_version` is 0 for an
-/// event contract (`event`); `retire_at` is `None` without a retirement date. `hub_id` is the hub
+/// event contract (`event`); `retire_at` is `None` without a retirement date (a `retire_at_ms` of 0
+/// or less, or past 9999-12-31T23:59:59.999Z, [`MAX_RETIRE_AT_MS`]). `hub_id` is the hub
 /// that sent it (its target as `host:port` before the stream's `RegisterAck`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -84,9 +85,17 @@ pub struct Notice {
     pub hub_id: String,
 }
 
-/// `ms` after the Unix epoch, or `None` when this platform's `SystemTime` cannot hold it.
-fn retire_at(ms: u64) -> Option<SystemTime> {
-    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
+/// 9999-12-31T23:59:59.999Z in epoch milliseconds: a later `retire_at_ms` is no retirement date,
+/// as in every library (and the log line always writes the date in RFC 3339, never a raw number).
+pub const MAX_RETIRE_AT_MS: i64 = 253_402_300_799_999;
+
+/// The retirement date of a raw `retire_at_ms`: `None` for 0 or less, past [`MAX_RETIRE_AT_MS`],
+/// or when this platform's `SystemTime` cannot hold it.
+fn retire_at(ms: i64) -> Option<SystemTime> {
+    if !(1..=MAX_RETIRE_AT_MS).contains(&ms) {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms.unsigned_abs()))
 }
 
 impl Notice {
@@ -98,10 +107,7 @@ impl Notice {
             response_version: notice.response_version,
             event: notice.event,
             message: notice.message,
-            retire_at: u64::try_from(notice.retire_at_ms)
-                .ok()
-                .filter(|ms| *ms > 0)
-                .and_then(retire_at),
+            retire_at: retire_at(notice.retire_at_ms),
             hub_id,
         }
     }
@@ -383,20 +389,25 @@ mod tests {
         assert_eq!(n.retire_at, None);
     }
 
-    /// The largest date a hub can send: a time this platform holds (Unix), or none where it holds
-    /// no such time (Windows counts 100 ns from 1601 in a u64), never a panic.
     #[test]
-    fn the_largest_retirement_date_never_panics() {
-        let n = Notice::of(
-            proto::Notice {
-                retire_at_ms: i64::MAX,
-                ..Default::default()
-            },
-            "h".into(),
+    fn a_retirement_date_past_year_9999_is_none() {
+        let at = |ms: i64| {
+            Notice::of(
+                proto::Notice {
+                    retire_at_ms: ms,
+                    ..Default::default()
+                },
+                "h".into(),
+            )
+            .retire_at
+        };
+        assert_eq!(at(253_402_300_800_000), None);
+        assert_eq!(at(i64::MAX), None);
+        let last = at(253_402_300_799_999).expect("a date");
+        assert_eq!(crate::time::epoch_ms(last), MAX_RETIRE_AT_MS);
+        assert_eq!(
+            crate::time::rfc3339(crate::time::epoch_ms(last)),
+            "9999-12-31T23:59:59.999Z"
         );
-        if let Some(at) = n.retire_at {
-            assert_eq!(crate::time::epoch_ms(at), i64::MAX);
-            assert!(!crate::time::rfc3339(crate::time::epoch_ms(at)).is_empty());
-        }
     }
 }

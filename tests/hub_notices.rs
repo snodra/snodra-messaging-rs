@@ -141,6 +141,7 @@ async fn notice_is_logged_counted_and_passed_to_callback() {
         .find(|l| l.contains("notice for orders.PlaceOrder v1 (response v2)"))
         .unwrap_or_else(|| panic!("no log line: {}", captured.text()));
     assert!(line.contains("WARN"), "{line}");
+    assert!(line.contains("sent a deprecated notice"), "{line}");
     assert!(line.contains("fake-hub"), "{line}");
     assert!(line.contains("deprecated"), "{line}");
     assert!(line.contains("use orders.PlaceOrder v2"), "{line}");
@@ -169,6 +170,14 @@ async fn notice_is_logged_counted_and_passed_to_callback() {
         (NoticeKind::Incompatible, true, None)
     );
     assert_eq!(warnings_for(&captured, "event orders.OrderPlaced v3"), 1);
+    assert!(
+        captured
+            .lines()
+            .iter()
+            .any(|l| l.contains("sent an incompatible notice for event orders.OrderPlaced v3")),
+        "{}",
+        captured.text()
+    );
     assert_eq!(
         meter.value(
             HUB_CLIENT_NOTICES,

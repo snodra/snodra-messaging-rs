@@ -82,7 +82,7 @@ use super::auth::{
     AccessToken, AuthKind, AuthStatus, CertificateStatus, TokenProvider, TokenStats,
 };
 use super::mtls::{self, ClientIdentity, LoadError};
-use super::notice::{Notice, NoticeKey, Notices};
+use super::notice::{Notice, NoticeKey, NoticeKind, Notices};
 use super::tls;
 
 /// The heartbeat period of a stream until its `RegisterAck` announces the hub's (the hub's
@@ -1781,7 +1781,7 @@ impl HubConnection {
                     )
                 })
                 .unwrap_or_default();
-            tracing::warn!(service = %self.service_name, instance = %self.instance_id, hub = %notice.hub_id, kind = notice.kind.as_str(), r#type = %notice.type_name, "hub {} sent a {} notice for {}: {}{retires}", notice.hub_id, notice.kind, notice.contract(), notice.message);
+            tracing::warn!(service = %self.service_name, instance = %self.instance_id, hub = %notice.hub_id, kind = notice.kind.as_str(), r#type = %notice.type_name, "Hub {} sent {} {} notice for {}: {}{retires}", notice.hub_id, if notice.kind == NoticeKind::Deprecated { "a" } else { "an" }, notice.kind, notice.contract(), notice.message);
         }
         if let Some(h) = self.hooks.get() {
             h.notices.received(notice);
