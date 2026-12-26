@@ -102,7 +102,7 @@ use super::connection::{
     hub_id,
 };
 use super::mtls::{self, ClientIdentity};
-use super::notice::{NoticeCallback, Notices};
+use super::notice::{NOTICE_DRAIN_TIMEOUT, NoticeCallback, Notices};
 use super::targets::{HubTargets, permit_share, rank_keyed, rank_round_robin, resolved_targets};
 use crate::proto::RegisterAck;
 
@@ -901,7 +901,9 @@ impl HubPool {
         self.shutdown_began.cancel();
     }
 
-    /// Stops the background tasks and closes every stream (each hub drops this instance at once).
+    /// Stops the background tasks and closes every stream (each hub drops this instance at once),
+    /// then gives the notices still queued at most [`NOTICE_DRAIN_TIMEOUT`] to reach their
+    /// callbacks: once it returns, no notice callback starts.
     pub async fn shutdown(&self) {
         self.begin_shutdown();
         self.cancel.cancel();
@@ -911,7 +913,7 @@ impl HubPool {
         }
         let members = self.members();
         futures::future::join_all(members.iter().map(|m| m.conn.shutdown())).await;
-        self.notices.close();
+        self.notices.close(NOTICE_DRAIN_TIMEOUT).await;
         // The token provider is the application's, shared by every hub; a `Sender` that outlives
         // the shutdown must not keep it polling the IdP.
         if let Some(provider) = &self.settings.token_provider {

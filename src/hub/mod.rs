@@ -28,7 +28,7 @@ pub use contracts::{Declared, EventConsumer, contracts_of};
 pub(crate) use dispatcher::{AbortOnDrop, invocation_error};
 pub use dispatcher::{AdmissionHook, Dispatcher};
 pub(crate) use mtls::{LoadError, check_valid_at, load as load_client_certificate};
-pub use notice::{Notice, NoticeKind};
+pub use notice::{NOTICE_DRAIN_TIMEOUT, Notice, NoticeKind};
 pub use pool::{
     DRAIN_LIMIT, HubPool, ProcessorStatusSource, ROLL_IDLE_LIMIT, ROLL_RECONNECT_LIMIT, Resolver,
 };

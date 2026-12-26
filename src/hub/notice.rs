@@ -9,16 +9,23 @@
 //! ([`SnodraMessagingBuilder::on_notice`](crate::SnodraMessagingBuilder::on_notice)). The
 //! callbacks run on one task of their own, one notice at a time in arrival order over every hub,
 //! never on a stream's read loop; a callback that panics is logged and the next notice is
-//! delivered as usual.
+//! delivered as usual. The pool's shutdown waits at most [`NOTICE_DRAIN_TIMEOUT`] for the queued
+//! notices; past it, no callback starts any more (one already running is not interrupted) and the
+//! notices left are dropped (logged at `debug` with their count).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::metrics::Metrics;
 use crate::proto;
+
+/// How long the pool's shutdown waits for the callbacks of the notices still queued.
+pub const NOTICE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What a hub notice is about (`Notice.kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +139,10 @@ pub(crate) struct Notices {
     tx: Mutex<Option<mpsc::UnboundedSender<Notice>>>,
     /// The lane's end of the queue until the first notice starts the lane.
     rx: Mutex<Option<mpsc::UnboundedReceiver<Notice>>>,
+    /// The lane, once started; awaited (bounded) by [`close`](Self::close).
+    lane: Mutex<Option<JoinHandle<()>>>,
+    /// Set when [`close`](Self::close) gave up waiting: the lane starts no callback any more.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Notices {
@@ -142,6 +153,8 @@ impl Notices {
             metrics: OnceLock::new(),
             tx: Mutex::new(Some(tx)),
             rx: Mutex::new(Some(rx)),
+            lane: Mutex::new(None),
+            stopped: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -161,17 +174,41 @@ impl Notices {
         if let Some(metrics) = self.metrics.get() {
             metrics.hub_notice(notice.kind.as_str(), &notice.type_name);
         }
-        if let Some(rx) = self.rx.lock().unwrap().take() {
-            tokio::spawn(deliver(rx, Arc::clone(&self.callbacks)));
+        {
+            // The lane is spawned and recorded under this lock, which `close` takes too.
+            let mut rx = self.rx.lock().unwrap();
+            if let Some(rx) = rx.take() {
+                let lane = tokio::spawn(deliver(
+                    rx,
+                    Arc::clone(&self.callbacks),
+                    Arc::clone(&self.stopped),
+                ));
+                *self.lane.lock().unwrap() = Some(lane);
+            }
         }
         if let Some(tx) = self.tx.lock().unwrap().as_ref() {
             let _ = tx.send(notice);
         }
     }
 
-    /// No notice is delivered after this; the lane ends once it has delivered the queued ones.
-    pub(crate) fn close(&self) {
+    /// No notice is queued after this, and the queued ones get at most `within` to be delivered:
+    /// past it, the lane starts no callback any more (one already running is not interrupted)
+    /// and drops the rest. Once this returns, no callback starts.
+    pub(crate) async fn close(&self, within: Duration) {
         self.tx.lock().unwrap().take();
+        // After any lane spawned by a concurrent `received` was recorded.
+        drop(self.rx.lock().unwrap());
+        let lane = self.lane.lock().unwrap().take();
+        let Some(mut lane) = lane else {
+            return;
+        };
+        if tokio::time::timeout(within, &mut lane).await.is_err() {
+            self.stopped.store(true, Ordering::SeqCst);
+            tracing::debug!(
+                "hub notice callbacks still running after {}; no more are started",
+                crate::time::duration_text(within)
+            );
+        }
     }
 }
 
@@ -181,18 +218,25 @@ impl Notices {
 async fn deliver(
     mut rx: mpsc::UnboundedReceiver<Notice>,
     callbacks: Arc<RwLock<Vec<NoticeCallback>>>,
+    stopped: Arc<AtomicBool>,
 ) {
     while let Some(notice) = rx.recv().await {
+        if stopped.load(Ordering::SeqCst) {
+            dropped(1, &mut rx);
+            return;
+        }
         let current = callbacks.read().unwrap().clone();
         if current.is_empty() {
             continue;
         }
         let kind = notice.kind;
         let type_name = notice.type_name.clone();
+        let stop = Arc::clone(&stopped);
         let failures = tokio::task::spawn_blocking(move || {
             current
                 .iter()
                 .enumerate()
+                .take_while(|_| !stop.load(Ordering::SeqCst))
                 .filter_map(|(i, callback)| {
                     catch_unwind(AssertUnwindSafe(|| callback(&notice)))
                         .err()
@@ -210,10 +254,24 @@ async fn deliver(
             // The runtime is shutting down.
             Err(e) => {
                 tracing::debug!("hub notice callbacks not run: {e}");
-                break;
+                dropped(1, &mut rx);
+                return;
             }
         }
     }
+}
+
+/// Drops what is still queued, `already` notices besides, and logs the count at `debug`.
+fn dropped(already: usize, rx: &mut mpsc::UnboundedReceiver<Notice>) {
+    rx.close();
+    let mut count = already;
+    while rx.try_recv().is_ok() {
+        count += 1;
+    }
+    tracing::debug!(
+        dropped = count,
+        "hub notices dropped at shutdown, their callbacks not run"
+    );
 }
 
 /// The text of a caught panic.
@@ -236,6 +294,74 @@ mod tests {
         assert_eq!(NoticeKind::of(0), NoticeKind::Unknown);
         assert_eq!(NoticeKind::of(7), NoticeKind::Unknown);
         assert_eq!(NoticeKind::of(-1), NoticeKind::Unknown);
+    }
+
+    fn notice(type_name: &str) -> Notice {
+        Notice::of(
+            proto::Notice {
+                r#type: type_name.into(),
+                ..Default::default()
+            },
+            "h".into(),
+        )
+    }
+
+    /// A slow callback: once the shutdown has returned, a queued notice's callback has either
+    /// completed or never starts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn after_close_a_queued_notice_has_completed_or_never_runs() {
+        use std::sync::atomic::AtomicUsize;
+        let (started, finished) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let notices = Notices::new();
+        let (s, f) = (Arc::clone(&started), Arc::clone(&finished));
+        notices.add(Arc::new(move |_| {
+            s.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            f.fetch_add(1, Ordering::SeqCst);
+        }));
+        for i in 0..10 {
+            notices.received(notice(&format!("t.N{i}")));
+        }
+        notices.close(Duration::from_millis(400)).await;
+        let started_at_return = started.load(Ordering::SeqCst);
+        assert!((1..10).contains(&started_at_return), "{started_at_return}");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            started_at_return,
+            "no callback starts after close"
+        );
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            started_at_return,
+            "one already running completes"
+        );
+        // Nothing is queued after close.
+        notices.received(notice("t.Late"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(started.load(Ordering::SeqCst), started_at_return);
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_the_queued_notices_within_the_bound() {
+        use std::sync::atomic::AtomicUsize;
+        let finished = Arc::new(AtomicUsize::new(0));
+        let notices = Notices::new();
+        let f = Arc::clone(&finished);
+        notices.add(Arc::new(move |_| {
+            std::thread::sleep(Duration::from_millis(20));
+            f.fetch_add(1, Ordering::SeqCst);
+        }));
+        for i in 0..5 {
+            notices.received(notice(&format!("t.N{i}")));
+        }
+        notices.close(NOTICE_DRAIN_TIMEOUT).await;
+        assert_eq!(finished.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn close_without_a_notice_returns_at_once() {
+        Notices::new().close(NOTICE_DRAIN_TIMEOUT).await;
     }
 
     #[test]
