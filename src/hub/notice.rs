@@ -27,8 +27,10 @@ use crate::proto;
 /// How long the pool's shutdown waits for the callbacks of the notices still queued.
 pub const NOTICE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// What a hub notice is about (`Notice.kind`).
+/// What a hub notice is about (`Notice.kind`). Non-exhaustive: a later release may name a kind a
+/// later hub adds (until then it is [`Unknown`](Self::Unknown)), so a `match` keeps a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NoticeKind {
     /// A contract this instance sends, serves or consumes is deprecated.
     Deprecated,
