@@ -172,7 +172,7 @@ async fn catalogue(hub: &HubContainer) -> Vec<snodra_messaging::proto::CatalogEn
         .expect("the hub's Catalog service");
     let mut client = CatalogClient::new(channel);
     client
-        .list(ListCatalogRequest {})
+        .list(ListCatalogRequest::default())
         .await
         .expect("Catalog.List")
         .into_inner()
