@@ -49,7 +49,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev libsasl2-dev zlib1g-dev libzstd-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: kafka-compat
+          key: kafka-compat-${{ matrix.flavour }}
       - name: build the tests
         run: cargo test -p snodra-messaging-kafka --tests --no-run
       - name: the Kafka tests
@@ -58,31 +58,38 @@ jobs:
           set +e
           cargo test -p snodra-messaging-kafka --tests --no-fail-fast -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/tests.log"
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
-      # One line per leg, in the summary and in the log. Zero tests passed is a failure: a broker
-      # that never started must not turn the leg green.
+      # One line per leg, in the summary and in the log. The leg fails unless every test ran and
+      # passed: a failed, ignored or filtered-out test, zero tests passed (a broker that never
+      # started), or a non-zero exit.
       - name: result
         if: always()
         env:
           STATUS: ${{ steps.tests.outputs.status }}
         run: |
-          image=${SNODRA_KAFKA_TEST_IMAGE:-}
-          if [ -z "$image" ]; then
-            image=$(grep -oE '^pub const (APACHE|REDPANDA)_IMAGE: &str = "[^"]+"' crates/snodra-messaging-kafka/tests/support/broker.rs \
-              | { grep -i "${SNODRA_KAFKA_TEST_FLAVOUR}_IMAGE" || true; } | sed -E 's/.*= "(.*)"/\1/')
-          fi
+          broker=$(cargo test -q -p snodra-messaging-kafka --test flavour the_selected_broker_is_printed -- --exact --nocapture 2>/dev/null \
+            | sed -n 's/^kafka-compat-broker: //p' | head -1)
+          image=${broker#* }
           log="$RUNNER_TEMP/tests.log"
-          passed=0; failed=0
+          passed=0; failed=0; ignored=0; filtered=0
           if [ -f "$log" ]; then
-            while read -r p f; do passed=$((passed + p)); failed=$((failed + f)); done < <(
-              { grep -E '^test result: ' "$log" || true; } | sed -E 's/.* ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/')
+            while read -r p f i x; do
+              passed=$((passed + p)); failed=$((failed + f)); ignored=$((ignored + i)); filtered=$((filtered + x))
+            done < <({ grep -E '^test result: ' "$log" || true; } \
+              | sed -E 's/.* ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored; [0-9]+ measured; ([0-9]+) filtered out.*/\1 \2 \3 \4/')
           fi
-          total=$((passed + failed))
+          total=$((passed + failed + ignored + filtered))
           names=$( { [ -f "$log" ] && grep -E '^test .* \.\.\. FAILED$' "$log" || true; } | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | paste -sd, - )
-          if [ "${STATUS:-1}" = 0 ] && [ "$failed" = 0 ] && [ "$passed" -gt 0 ]; then
+          skipped=$( { [ -f "$log" ] && grep -E '^test .* \.\.\. ignored' "$log" || true; } | sed -E 's/^test (.*) \.\.\. ignored.*/\1/' | paste -sd, - )
+          if [ "${STATUS:-1}" = 0 ] && [ "$failed" = 0 ] && [ "$ignored" = 0 ] && [ "$filtered" = 0 ] && [ "$passed" -gt 0 ] && [ -n "$image" ]; then
             line="kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR $image: $passed/$total passed"
             ok=true
           else
-            line="kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR $image: failed: ${names:-no test passed (exit ${STATUS:-none})} ($passed/$total passed)"
+            why=${names:-}
+            [ "$ignored" = 0 ] || why="${why:+$why; }ignored: ${skipped:-$ignored}"
+            [ "$filtered" = 0 ] || why="${why:+$why; }$filtered filtered out"
+            [ "$passed" -gt 0 ] || why="${why:+$why; }no test passed"
+            [ -n "$image" ] || why="${why:+$why; }no broker selected"
+            line="kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-?}: failed: ${why:-exit ${STATUS:-none}} ($passed/$total passed)"
             ok=false
           fi
           echo "$line"
