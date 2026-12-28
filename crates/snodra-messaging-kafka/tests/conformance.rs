@@ -3,11 +3,7 @@
 //! browser reading the kit's topic.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
-use rdkafka::client::DefaultClientContext;
-use rdkafka::config::ClientConfig;
 use snodra_messaging::event_store::browse::BrowseSettings;
 use snodra_messaging::event_store::conformance::run_event_store_conformance;
 use snodra_messaging::event_store::{
@@ -27,22 +23,8 @@ mod broker;
 const PARTITIONS: i32 = 4;
 
 async fn create_topics(bootstrap: &str, topics: &[&str]) {
-    let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
-        .set("bootstrap.servers", bootstrap)
-        .create()
-        .expect("admin client");
-    let new: Vec<NewTopic<'_>> = topics
-        .iter()
-        .map(|t| NewTopic::new(t, PARTITIONS, TopicReplication::Fixed(1)))
-        .collect();
-    let options = AdminOptions::new().request_timeout(Some(Duration::from_secs(30)));
-    for result in admin
-        .create_topics(&new, &options)
-        .await
-        .expect("create topics")
-    {
-        result.unwrap_or_else(|(topic, code)| panic!("create topic {topic}: {code}"));
-    }
+    let topics: Vec<(&str, i32)> = topics.iter().map(|t| (*t, PARTITIONS)).collect();
+    broker::create_topics(bootstrap, &topics).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

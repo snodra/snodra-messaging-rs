@@ -5,14 +5,20 @@
 #![allow(dead_code)]
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use testcontainers::core::{ContainerPort, ContainerState, ExecCommand, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, Image, ImageExt, TestcontainersError};
 use testcontainers_modules::kafka::apache::{self, Kafka};
 
-/// The image `apache` starts: what `testcontainers_modules::kafka::apache::Kafka` pins.
-pub const APACHE_IMAGE: &str = "apache/kafka-native:3.8.0";
+/// The image `apache` starts: Apache Kafka 4.4.0 (the JVM image), pinned by digest. A
+/// linux/amd64 image: on an arm64 host it runs emulated.
+pub const APACHE_IMAGE: &str =
+    "apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b";
+/// How long a broker may take to start and log that it is ready (an emulated one included).
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
+
 /// The image `redpanda` starts.
 pub const REDPANDA_IMAGE: &str = "redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd";
 
@@ -60,23 +66,31 @@ pub fn selected() -> (Flavour, String) {
     (flavour, image)
 }
 
-/// `name` and `tag` of an image reference (`name:tag`, `name@digest`, `name:tag@digest`); the tag
-/// keeps the digest, so `name:tag` is the reference again.
+/// `name` and `tag` of an image reference (`name:tag`, `name@digest`, `name:tag@digest`), such
+/// that testcontainers' `name:tag` is the reference again, byte for byte: a digest without a tag
+/// splits at the digest's own colon (`name@sha256` and the hex).
 pub fn split_image(image: &str) -> (String, String) {
-    let (named, digest) = match image.split_once('@') {
-        Some((n, d)) => (n, Some(d)),
-        None => (image, None),
-    };
-    let slash = named.rfind('/').map_or(0, |i| i + 1);
-    let (name, tag) = match named[slash..].rfind(':') {
-        Some(i) => (&named[..slash + i], &named[slash + i + 1..]),
-        None => (named, "latest"),
-    };
-    let tag = match digest {
-        Some(d) => format!("{tag}@{d}"),
-        None => tag.to_string(),
-    };
-    (name.to_string(), tag)
+    if let Some((named, digest)) = image.split_once('@') {
+        let slash = named.rfind('/').map_or(0, |i| i + 1);
+        return match named[slash..].rfind(':') {
+            Some(i) => (
+                named[..slash + i].to_string(),
+                format!("{}@{digest}", &named[slash + i + 1..]),
+            ),
+            None => match digest.split_once(':') {
+                Some((algorithm, hex)) => (format!("{named}@{algorithm}"), hex.to_string()),
+                None => (image.to_string(), "latest".to_string()),
+            },
+        };
+    }
+    let slash = image.rfind('/').map_or(0, |i| i + 1);
+    match image[slash..].rfind(':') {
+        Some(i) => (
+            image[..slash + i].to_string(),
+            image[slash + i + 1..].to_string(),
+        ),
+        None => (image.to_string(), "latest".to_string()),
+    }
 }
 
 pub enum BrokerContainer {
@@ -107,12 +121,14 @@ pub async fn kafka() -> KafkaBroker {
     let (name, tag) = split_image(&image);
     let (container, port) = match flavour {
         Flavour::Apache => {
-            let container = if image == APACHE_IMAGE {
-                Kafka::default().start().await
-            } else {
-                Kafka::default().with_name(name).with_tag(tag).start().await
-            }
-            .expect("kafka container");
+            let container = start_retrying_port_race("kafka", || {
+                Kafka::default()
+                    .with_jvm_image()
+                    .with_name(name.clone())
+                    .with_tag(tag.clone())
+                    .with_startup_timeout(STARTUP_TIMEOUT)
+            })
+            .await;
             let port = container
                 .get_host_port_ipv4(apache::KAFKA_PORT)
                 .await
@@ -120,10 +136,14 @@ pub async fn kafka() -> KafkaBroker {
             (BrokerContainer::Apache(container), port)
         }
         Flavour::Redpanda => {
-            let container = Redpanda { name, tag }
-                .start()
-                .await
-                .expect("redpanda container");
+            let container = start_retrying_port_race("redpanda", || {
+                Redpanda {
+                    name: name.clone(),
+                    tag: tag.clone(),
+                }
+                .with_startup_timeout(STARTUP_TIMEOUT)
+            })
+            .await;
             let port = container
                 .get_host_port_ipv4(REDPANDA_KAFKA_PORT)
                 .await
@@ -136,6 +156,27 @@ pub async fn kafka() -> KafkaBroker {
         bootstrap: format!("127.0.0.1:{port}"),
         flavour,
         image,
+    }
+}
+
+/// Starts the container `request` builds. Docker can report a container's port mapping a moment
+/// after the start, so the start script's `PortNotExposed` is retried (three attempts, the
+/// failed container removed); any other failure, or the third, panics: a broker that never
+/// starts fails the test.
+async fn start_retrying_port_race<I: Image>(
+    what: &str,
+    request: impl Fn() -> testcontainers::ContainerRequest<I>,
+) -> ContainerAsync<I> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match request().start().await {
+            Ok(container) => return container,
+            Err(e @ TestcontainersError::PortNotExposed { .. }) if attempt < 3 => {
+                eprintln!("{what} container: {e}; starting another");
+            }
+            Err(e) => panic!("{what} container: {e}"),
+        }
     }
 }
 
@@ -202,5 +243,54 @@ impl Image for Redpanda {
                 "Successfully started Redpanda!",
             )],
         )])
+    }
+}
+
+/// Creates `topics` (name, partitions), replication factor 1. A broker that has just started can
+/// let the first CreateTopics time out (seen on both flavours), so a failed attempt is retried
+/// until a deadline; a topic an earlier timed-out attempt created counts as created.
+pub async fn create_topics(bootstrap: &str, topics: &[(&str, i32)]) {
+    use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
+    use rdkafka::client::DefaultClientContext;
+    use rdkafka::config::ClientConfig;
+    use rdkafka::types::RDKafkaErrorCode;
+
+    let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
+        .set("bootstrap.servers", bootstrap)
+        .create()
+        .expect("admin client");
+    let options = AdminOptions::new()
+        .operation_timeout(Some(Duration::from_secs(20)))
+        .request_timeout(Some(Duration::from_secs(30)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let mut pending: Vec<(&str, i32)> = topics.to_vec();
+    while !pending.is_empty() {
+        let new: Vec<NewTopic<'_>> = pending
+            .iter()
+            .map(|(t, p)| NewTopic::new(t, *p, TopicReplication::Fixed(1)))
+            .collect();
+        let failure = match admin.create_topics(&new, &options).await {
+            Ok(results) => {
+                let mut failed = Vec::new();
+                for result in results {
+                    match result {
+                        Ok(_) | Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {}
+                        Err((topic, code)) => failed.push(format!("{topic}: {code}")),
+                    }
+                }
+                pending.retain(|(t, _)| failed.iter().any(|f| f.starts_with(&format!("{t}: "))));
+                failed.join(", ")
+            }
+            Err(e) => e.to_string(),
+        };
+        if pending.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "create topics {pending:?}: {failure}"
+        );
+        eprintln!("create topics retried: {failure}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }

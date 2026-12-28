@@ -5,8 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
-use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
@@ -20,20 +18,7 @@ mod broker;
 use broker::{Flavour, parse_flavour, split_image};
 
 async fn create_topic(bootstrap: &str, topic: &str, partitions: i32) {
-    let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
-        .set("bootstrap.servers", bootstrap)
-        .create()
-        .unwrap();
-    for r in admin
-        .create_topics(
-            &[NewTopic::new(topic, partitions, TopicReplication::Fixed(1))],
-            &AdminOptions::new().operation_timeout(Some(Duration::from_secs(20))),
-        )
-        .await
-        .unwrap()
-    {
-        r.unwrap();
-    }
+    broker::create_topics(bootstrap, &[(topic, partitions)]).await
 }
 
 fn unique(prefix: &str) -> String {
@@ -53,11 +38,26 @@ fn the_flavour_variable_names_apache_or_redpanda_and_nothing_else() {
     );
 }
 
+/// Prints the broker the environment selects, the line `kafka-compat` reports (run it with
+/// `--nocapture`).
+#[test]
+fn the_selected_broker_is_printed() {
+    let (flavour, image) = broker::selected();
+    println!("kafka-compat-broker: {} {image}", flavour.name());
+}
+
 #[test]
 fn an_image_reference_splits_into_name_and_tag() {
     assert_eq!(
         split_image("apache/kafka-native:3.8.0"),
         ("apache/kafka-native".into(), "3.8.0".into())
+    );
+    assert_eq!(
+        split_image(broker::APACHE_IMAGE),
+        (
+            "apache/kafka@sha256".into(),
+            "76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b".into()
+        )
     );
     assert_eq!(
         split_image(broker::REDPANDA_IMAGE),
@@ -67,6 +67,15 @@ fn an_image_reference_splits_into_name_and_tag() {
                 .into()
         )
     );
+    for image in [
+        broker::APACHE_IMAGE,
+        broker::REDPANDA_IMAGE,
+        "apache/kafka:4.4.0",
+        "localhost:5000/kafka:1@sha256:ab",
+    ] {
+        let (name, tag) = split_image(image);
+        assert_eq!(format!("{name}:{tag}"), image);
+    }
     assert_eq!(
         split_image("localhost:5000/kafka"),
         ("localhost:5000/kafka".into(), "latest".into())
