@@ -12,8 +12,9 @@ use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::{Message, Offset, TopicPartitionList};
 use snodra_messaging::event_store::{EventStore, OutgoingEvent, headers};
 use snodra_messaging_kafka::{KafkaConfig, KafkaEventStore};
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::kafka::apache::{self, Kafka};
+
+#[path = "support/broker.rs"]
+mod broker;
 
 const PARTITIONS: i32 = 6;
 
@@ -110,12 +111,8 @@ async fn published_partitions(config: KafkaConfig, bootstrap: &str) -> BTreeMap<
 
 #[tokio::test]
 async fn a_key_lands_on_the_partition_the_java_default_partitioner_gives_it_unless_overridden() {
-    let container = Kafka::default().start().await.expect("kafka container");
-    let port = container
-        .get_host_port_ipv4(apache::KAFKA_PORT)
-        .await
-        .unwrap();
-    let bootstrap = format!("127.0.0.1:{port}");
+    let kafka = broker::kafka().await;
+    let bootstrap = kafka.bootstrap.clone();
 
     let java: BTreeMap<String, i32> = JAVA_PARTITIONS
         .iter()

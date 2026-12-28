@@ -18,8 +18,10 @@ use snodra_messaging_kafka::{KafkaConfig, KafkaEventStore};
 use snodra_messaging_mongo::{MongoIndexSettings, MongoStore};
 use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::kafka::apache::{self, Kafka};
 use testcontainers_modules::mongo::Mongo;
+
+#[path = "support/broker.rs"]
+mod broker;
 
 /// Segments of the kit's source: enough to spread over two instances.
 const PARTITIONS: i32 = 4;
@@ -45,12 +47,8 @@ async fn create_topics(bootstrap: &str, topics: &[&str]) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kafka_event_store_passes_conformance() {
-    let kafka = Kafka::default().start().await.expect("kafka container");
-    let port = kafka
-        .get_host_port_ipv4(apache::KAFKA_PORT)
-        .await
-        .expect("kafka port");
-    let bootstrap = format!("127.0.0.1:{port}");
+    let kafka = broker::kafka().await;
+    let bootstrap = kafka.bootstrap.clone();
     let source = "snodra.conformance";
     create_topics(&bootstrap, &[source, &dead_letter_source(source)]).await;
 

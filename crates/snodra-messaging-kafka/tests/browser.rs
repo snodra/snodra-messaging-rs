@@ -22,30 +22,15 @@ use snodra_messaging::event_store::browse::{
     TailStream, TimeArg,
 };
 use snodra_messaging_kafka::{CLOSE_GRACE, KafkaConfig, KafkaEventStore};
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::kafka::apache::{self, Kafka};
+
+#[path = "support/broker.rs"]
+mod broker;
 
 const T: i64 = 1_700_000_000_000;
 
 // ---- support -------------------------------------------------------------------------------
 
-struct Broker {
-    _container: ContainerAsync<Kafka>,
-    bootstrap: String,
-}
-
-async fn kafka() -> Broker {
-    let container = Kafka::default().start().await.expect("kafka container");
-    let port = container
-        .get_host_port_ipv4(apache::KAFKA_PORT)
-        .await
-        .expect("kafka port");
-    Broker {
-        _container: container,
-        bootstrap: format!("127.0.0.1:{port}"),
-    }
-}
+use broker::kafka;
 
 /// A topic name no other test uses.
 fn unique(prefix: &str) -> String {

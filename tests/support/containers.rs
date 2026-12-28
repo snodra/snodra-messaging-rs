@@ -1,28 +1,17 @@
-//! Testcontainers for the integration tests: Kafka (apache image), MongoDB replica set, snodra-server.
+//! Testcontainers for the integration tests: Kafka (the broker `SNODRA_KAFKA_TEST_FLAVOUR` names), MongoDB replica set, snodra-server.
 #![allow(dead_code)]
 
 use testcontainers::core::{AccessMode, IntoContainerPort, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
-use testcontainers_modules::kafka::apache::{self, Kafka};
 use testcontainers_modules::mongo::Mongo;
 
-pub struct KafkaBroker {
-    pub container: ContainerAsync<Kafka>,
-    pub bootstrap: String,
-}
-
-pub async fn kafka() -> KafkaBroker {
-    let container = Kafka::default().start().await.expect("kafka container");
-    let port = container
-        .get_host_port_ipv4(apache::KAFKA_PORT)
-        .await
-        .expect("kafka port");
-    KafkaBroker {
-        container,
-        bootstrap: format!("127.0.0.1:{port}"),
-    }
-}
+// The Kafka broker of the Kafka add-on's tests: `SNODRA_KAFKA_TEST_FLAVOUR` and
+// `SNODRA_KAFKA_TEST_IMAGE` choose it.
+#[path = "../../crates/snodra-messaging-kafka/tests/support/broker.rs"]
+mod broker;
+#[allow(unused_imports)]
+pub use broker::{KafkaBroker, kafka};
 
 pub struct MongoDb {
     pub container: ContainerAsync<Mongo>,
