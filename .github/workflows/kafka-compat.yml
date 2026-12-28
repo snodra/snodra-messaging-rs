@@ -68,16 +68,16 @@ jobs:
           image=${SNODRA_KAFKA_TEST_IMAGE:-}
           if [ -z "$image" ]; then
             image=$(grep -oE '^pub const (APACHE|REDPANDA)_IMAGE: &str = "[^"]+"' crates/snodra-messaging-kafka/tests/support/broker.rs \
-              | grep -i "${SNODRA_KAFKA_TEST_FLAVOUR}_IMAGE" | sed -E 's/.*= "(.*)"/\1/')
+              | { grep -i "${SNODRA_KAFKA_TEST_FLAVOUR}_IMAGE" || true; } | sed -E 's/.*= "(.*)"/\1/')
           fi
           log="$RUNNER_TEMP/tests.log"
           passed=0; failed=0
           if [ -f "$log" ]; then
             while read -r p f; do passed=$((passed + p)); failed=$((failed + f)); done < <(
-              grep -E '^test result: ' "$log" | sed -E 's/.* ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/')
+              { grep -E '^test result: ' "$log" || true; } | sed -E 's/.* ([0-9]+) passed; ([0-9]+) failed.*/\1 \2/')
           fi
           total=$((passed + failed))
-          names=$( [ -f "$log" ] && grep -E '^test .* \.\.\. FAILED$' "$log" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | paste -sd, - )
+          names=$( { [ -f "$log" ] && grep -E '^test .* \.\.\. FAILED$' "$log" || true; } | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | paste -sd, - )
           if [ "${STATUS:-1}" = 0 ] && [ "$failed" = 0 ] && [ "$passed" -gt 0 ]; then
             line="kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR $image: $passed/$total passed"
             ok=true
