@@ -167,8 +167,9 @@ they need Docker:
 cargo test -p snodra-messaging-kafka
 ```
 
-`SNODRA_KAFKA_TEST_FLAVOUR` (`apache`, the default, or `redpanda`) picks the broker the Kafka tests start, and
-`SNODRA_KAFKA_TEST_IMAGE` overrides that flavour's pinned image; the `kafka-compat` workflow runs the tests on both.
+`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs them against Redpanda instead (`apache`, the default, is Apache Kafka), and
+`SNODRA_KAFKA_TEST_IMAGE` replaces the flavour's pinned image. The `kafka-compat` workflow runs them against both on
+every push to `main` and weekly; the results: <https://snodra.damoreira.com/docs/add-ons/kafka-compatible-brokers/>.
 
 ## Releases
 
