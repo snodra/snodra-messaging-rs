@@ -265,6 +265,7 @@ pub fn transient_create_error(code: rdkafka::types::RDKafkaErrorCode) -> bool {
         code,
         OperationTimedOut
             | RequestTimedOut
+            | MessageTimedOut
             | TimedOutQueue
             | NotController
             | LeaderNotAvailable
@@ -282,7 +283,7 @@ pub fn transient_create_error(code: rdkafka::types::RDKafkaErrorCode) -> bool {
 /// [`create_topics`] with a replication factor, returning the failure: a topic with a permanent
 /// error code fails at once (`create topic <name>: <code>`); transient codes are retried every
 /// 500 ms for up to 120 s. A topic an earlier timed-out attempt created (`TopicAlreadyExists`)
-/// counts as created.
+/// counts as created when it has the partitions asked for.
 pub async fn try_create_topics(
     bootstrap: &str,
     topics: &[(&str, i32)],
@@ -312,7 +313,25 @@ pub async fn try_create_topics(
             Ok(results) => {
                 for result in results {
                     match result {
-                        Ok(_) | Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {}
+                        Ok(_) => {}
+                        Err((topic, RDKafkaErrorCode::TopicAlreadyExists)) => {
+                            let wanted = pending
+                                .iter()
+                                .find(|(t, _)| *t == topic)
+                                .map_or(0, |(_, p)| *p);
+                            let found = admin
+                                .inner()
+                                .fetch_metadata(Some(&topic), Duration::from_secs(10))
+                                .map_err(|e| format!("create topic {topic}: metadata: {e}"))?
+                                .topics()
+                                .first()
+                                .map_or(0, |t| t.partitions().len());
+                            if found != wanted as usize {
+                                return Err(format!(
+                                    "create topic {topic}: it already exists with {found} partitions, not {wanted}"
+                                ));
+                            }
+                        }
                         Err((topic, code)) if transient_create_error(code) => {
                             retry.push((topic, code))
                         }

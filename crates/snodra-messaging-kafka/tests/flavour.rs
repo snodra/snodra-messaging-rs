@@ -159,6 +159,8 @@ fn only_transient_create_topic_errors_are_retried() {
     for code in [
         OperationTimedOut,
         RequestTimedOut,
+        MessageTimedOut,
+        NetworkException,
         NotController,
         LeaderNotAvailable,
         BrokerNotAvailable,
@@ -209,6 +211,14 @@ async fn a_permanent_create_topic_error_fails_at_once_naming_the_topic_and_the_c
     // The same topic with one replica is created, and creating it again is accepted.
     broker::create_topics(&kafka.bootstrap, &[(&topic, 1)]).await;
     broker::create_topics(&kafka.bootstrap, &[(&topic, 1)]).await;
+    // Asked again with another partition count, the existing topic is not taken as created.
+    let mismatch = broker::try_create_topics(&kafka.bootstrap, &[(&topic, 3)], 1)
+        .await
+        .expect_err("an existing topic with 1 partition is not the 3 asked for");
+    assert!(
+        mismatch.contains(&topic) && mismatch.contains("1 partitions, not 3"),
+        "{mismatch}"
+    );
 }
 
 /// A commit from an assign-only consumer of the group (what the add-on's reset sends).
