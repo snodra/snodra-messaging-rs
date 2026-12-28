@@ -153,6 +153,64 @@ async fn the_selected_broker_starts_and_a_record_goes_there_and_back() {
     .unwrap();
 }
 
+#[test]
+fn only_transient_create_topic_errors_are_retried() {
+    use rdkafka::types::RDKafkaErrorCode::*;
+    for code in [
+        OperationTimedOut,
+        RequestTimedOut,
+        NotController,
+        LeaderNotAvailable,
+        BrokerNotAvailable,
+        CoordinatorLoadInProgress,
+        BrokerTransportFailure,
+        AllBrokersDown,
+    ] {
+        assert!(
+            broker::transient_create_error(code),
+            "{code:?} is transient"
+        );
+    }
+    for code in [
+        InvalidReplicationFactor,
+        PolicyViolation,
+        InvalidTopic,
+        InvalidPartitions,
+        InvalidConfig,
+        TopicAuthorizationFailed,
+        TopicAlreadyExists,
+    ] {
+        assert!(
+            !broker::transient_create_error(code),
+            "{code:?} is permanent"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permanent_create_topic_error_fails_at_once_naming_the_topic_and_the_code() {
+    let kafka = broker::kafka().await;
+    let topic = unique("three-replicas");
+    let started = Instant::now();
+    // Three replicas on a one-node broker: refused, and refused again on every retry.
+    let refused = broker::try_create_topics(&kafka.bootstrap, &[(&topic, 1)], 3)
+        .await
+        .expect_err("a one-node broker refuses three replicas");
+    eprintln!("refused: {refused}");
+    assert!(
+        refused.contains(&topic) && refused.contains("InvalidReplicationFactor"),
+        "{refused}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "failed at once, not after the retry deadline: {:?}",
+        started.elapsed()
+    );
+    // The same topic with one replica is created, and creating it again is accepted.
+    broker::create_topics(&kafka.bootstrap, &[(&topic, 1)]).await;
+    broker::create_topics(&kafka.bootstrap, &[(&topic, 1)]).await;
+}
+
 /// A commit from an assign-only consumer of the group (what the add-on's reset sends).
 fn outside_commit(
     bootstrap: &str,

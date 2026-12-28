@@ -1,7 +1,8 @@
 //! The Kafka broker the tests run against, chosen by `SNODRA_KAFKA_TEST_FLAVOUR` (`apache`, the
 //! default, or `redpanda`) and `SNODRA_KAFKA_TEST_IMAGE` (default: the flavour's pinned image).
 //! One node, replication factor 1, its Kafka listener advertised to the host port the tests
-//! connect to. Also included by the core crate's tests (`tests/support/containers.rs`).
+//! connect to. The core crate's tests use it too: `tests/support/containers.rs` includes this
+//! file with `#[path]` and re-exports `kafka` and `KafkaBroker`.
 #![allow(dead_code)]
 
 use std::borrow::Cow;
@@ -246,10 +247,47 @@ impl Image for Redpanda {
     }
 }
 
-/// Creates `topics` (name, partitions), replication factor 1. A broker that has just started can
-/// let the first CreateTopics time out (seen on both flavours), so a failed attempt is retried
-/// until a deadline; a topic an earlier timed-out attempt created counts as created.
+/// Creates `topics` (name, partitions), replication factor 1; panics naming the topic and the
+/// code on a permanent error, or once transient ones outlast the deadline.
 pub async fn create_topics(bootstrap: &str, topics: &[(&str, i32)]) {
+    if let Err(e) = try_create_topics(bootstrap, topics, 1).await {
+        panic!("{e}");
+    }
+}
+
+/// Whether a CreateTopics error code can pass on its own: a broker that has just started can
+/// time out the first request or still be electing its controller or leaders (seen on both
+/// flavours), and a connection can drop. Anything else (a refused replication factor, a policy
+/// violation, an invalid name or configuration) is permanent.
+pub fn transient_create_error(code: rdkafka::types::RDKafkaErrorCode) -> bool {
+    use rdkafka::types::RDKafkaErrorCode::*;
+    matches!(
+        code,
+        OperationTimedOut
+            | RequestTimedOut
+            | TimedOutQueue
+            | NotController
+            | LeaderNotAvailable
+            | BrokerNotAvailable
+            | CoordinatorLoadInProgress
+            | CoordinatorNotAvailable
+            | NotCoordinator
+            | NetworkException
+            | BrokerTransportFailure
+            | AllBrokersDown
+            | Resolve
+    )
+}
+
+/// [`create_topics`] with a replication factor, returning the failure: a topic with a permanent
+/// error code fails at once (`create topic <name>: <code>`); transient codes are retried every
+/// 500 ms for up to 120 s. A topic an earlier timed-out attempt created (`TopicAlreadyExists`)
+/// counts as created.
+pub async fn try_create_topics(
+    bootstrap: &str,
+    topics: &[(&str, i32)],
+    replication: i32,
+) -> Result<(), String> {
     use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
     use rdkafka::client::DefaultClientContext;
     use rdkafka::config::ClientConfig;
@@ -264,33 +302,53 @@ pub async fn create_topics(bootstrap: &str, topics: &[(&str, i32)]) {
         .request_timeout(Some(Duration::from_secs(30)));
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let mut pending: Vec<(&str, i32)> = topics.to_vec();
-    while !pending.is_empty() {
+    loop {
         let new: Vec<NewTopic<'_>> = pending
             .iter()
-            .map(|(t, p)| NewTopic::new(t, *p, TopicReplication::Fixed(1)))
+            .map(|(t, p)| NewTopic::new(t, *p, TopicReplication::Fixed(replication)))
             .collect();
-        let failure = match admin.create_topics(&new, &options).await {
+        let mut retry: Vec<(String, RDKafkaErrorCode)> = Vec::new();
+        match admin.create_topics(&new, &options).await {
             Ok(results) => {
-                let mut failed = Vec::new();
                 for result in results {
                     match result {
                         Ok(_) | Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {}
-                        Err((topic, code)) => failed.push(format!("{topic}: {code}")),
+                        Err((topic, code)) if transient_create_error(code) => {
+                            retry.push((topic, code))
+                        }
+                        Err((topic, code)) => {
+                            return Err(format!("create topic {topic}: {code} ({code:?})"));
+                        }
                     }
                 }
-                pending.retain(|(t, _)| failed.iter().any(|f| f.starts_with(&format!("{t}: "))));
-                failed.join(", ")
             }
-            Err(e) => e.to_string(),
-        };
-        if pending.is_empty() {
-            return;
+            // The request as a whole failed: a transport or timeout code is retried, anything
+            // else (no code, or a permanent one) fails every pending topic at once.
+            Err(e) => match e.rdkafka_error_code() {
+                Some(code) if transient_create_error(code) => {
+                    retry = pending.iter().map(|(t, _)| (t.to_string(), code)).collect();
+                }
+                _ => {
+                    let names: Vec<&str> = pending.iter().map(|(t, _)| *t).collect();
+                    return Err(format!("create topics {}: {e}", names.join(", ")));
+                }
+            },
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "create topics {pending:?}: {failure}"
-        );
-        eprintln!("create topics retried: {failure}");
+        pending.retain(|(t, _)| retry.iter().any(|(r, _)| r == t));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let failure: Vec<String> = retry
+            .iter()
+            .map(|(t, code)| format!("{t}: {code} ({code:?})"))
+            .collect();
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "create topics, still failing after 120 s: {}",
+                failure.join(", ")
+            ));
+        }
+        eprintln!("create topics retried: {}", failure.join(", "));
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
